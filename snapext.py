@@ -89,25 +89,123 @@ def _snaps_from(group):
     return out
 
 
-def parse_profile(html):
-    """All media on the profile, grouped. Returns a dict:
-    {"story": [snap, ...], "spotlight": [snap, ...]} where each snap is
-    {kind, id, src, title, ts}."""
-    groups = {"story": [], "spotlight": []}
+def _parse_next_data(html, groups):
+    """Format A: a Next.js __NEXT_DATA__ JSON blob."""
     data = _next_data(html)
     if not data:
-        return groups
+        return
     pp = ((data.get("props") or {}).get("pageProps")) or {}
-
-    # Story section = current story + saved highlights (Snapchat shows both
-    # under Stories now).
     groups["story"] += _snaps_from(pp.get("story"))
     for g in pp.get("curatedHighlights") or []:
         groups["story"] += _snaps_from(g)
     for g in pp.get("spotlightHighlights") or []:
         groups["spotlight"] += _snaps_from(g)
 
-    for name, lst in groups.items():             # drop duplicates within a section
+
+# Format B: React Server Component "flight" chunks (self.__next_f.push([1,"..."])).
+# Snapchat flips between this and __NEXT_DATA__, so we read both.
+_FLIGHT = re.compile(r'self\.__next_f\.push\(\[1,\s*"((?:[^"\\]|\\.)*)"\]\)')
+_PLAYBACK = re.compile(r'"playback":\s*\{')
+
+
+def _flight_text(html):
+    out = []
+    for c in _FLIGHT.findall(html):
+        try:
+            out.append(json.loads('"' + c + '"'))
+        except ValueError:
+            pass
+    return "".join(out)
+
+
+def _balanced(s, start):
+    """Return the JSON object text that starts at s[start] == '{'."""
+    depth = 0
+    instr = esc = False
+    for i in range(start, len(s)):
+        ch = s[i]
+        if esc:
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == '"':
+            instr = not instr
+        elif not instr:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return s[start:i + 1]
+    return None
+
+
+def _parse_flight(html, groups):
+    flight = _flight_text(html)
+    if not flight:
+        return
+    for m in _PLAYBACK.finditer(flight):
+        brace = flight.find("{", m.end() - 1)
+        obj = _balanced(flight, brace) if brace != -1 else None
+        if not obj:
+            continue
+        try:
+            pb = json.loads(obj)
+        except ValueError:
+            continue
+        if not isinstance(pb, dict):
+            continue
+        kind = pb.get("kind")
+        if kind == "spotlight":
+            vid = pb.get("video")
+            if not isinstance(vid, dict):
+                continue
+            src = vid.get("videoUrl")
+            if not src or not isinstance(src, str):
+                continue
+            ts = vid.get("uploadTimestampMs")
+            try:
+                ts = int(ts) // 1000 if ts else None
+            except (ValueError, TypeError):
+                ts = None
+            groups["spotlight"].append({
+                "kind": "video", "id": _media_id(src), "src": src,
+                "title": "", "ts": ts,
+            })
+        elif kind == "story":
+            seq = pb.get("sequence")
+            items = seq.get("items") if isinstance(seq, dict) else None
+            if not isinstance(items, list):
+                continue
+            dms = pb.get("dateMs")
+            try:
+                base_ts = int(dms) // 1000 if dms else None
+            except (ValueError, TypeError):
+                base_ts = None
+            title = pb.get("title") or ""
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                src = it.get("src")
+                if not src or not isinstance(src, str):
+                    continue
+                groups["story"].append({
+                    "kind": "video" if it.get("kind") == "video" else "image",
+                    "id": _media_id(src), "src": src,
+                    "title": title, "ts": base_ts,
+                })
+
+
+def parse_profile(html):
+    """All media on the profile, grouped. Returns a dict:
+    {"story": [snap, ...], "spotlight": [snap, ...]} where each snap is
+    {kind, id, src, title, ts}. Reads both page formats Snapchat uses."""
+    groups = {"story": [], "spotlight": []}
+    _parse_next_data(html, groups)
+    if not (groups["story"] or groups["spotlight"]):
+        _parse_flight(html, groups)        # the other format
+
+    for name, lst in groups.items():       # drop duplicates within a section
         seen, uniq = set(), []
         for s in lst:
             if s["id"] in seen:
