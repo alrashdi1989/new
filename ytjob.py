@@ -11,12 +11,14 @@ import os
 import re
 import time
 
-VIDEO_FORMAT = ("bv*[vcodec^=avc1][height<=1080][ext=mp4]+ba[ext=m4a]"
-                "/b[ext=mp4][height<=1080]/b[ext=mp4]/b")
+# Full-HD: best video up to 1080p (any codec except AV1, which some phones can't
+# play) joined with the best audio, then progressive fallbacks. FORMAT_SORT makes
+# yt-dlp prefer the highest resolution, then H.264 + MP4/M4A for compatibility.
+VIDEO_FORMAT = ("bv*[height<=1080][vcodec!*=av01]+ba[ext=m4a]"
+                "/bv*[height<=1080]+ba/b[height<=1080]/b")
 AUDIO_FORMAT = "ba[ext=m4a]/ba"
-# Other sites: prefer formats the phone can join (MP4 + M4A), else a single file.
-WEB_FORMAT = ("bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]"
-              "/b[height<=1080]/b")
+WEB_FORMAT = VIDEO_FORMAT
+FORMAT_SORT = ["res", "vcodec:h264", "ext:mp4", "acodec:m4a"]
 
 
 # ---------------------------------------------------------------- joining
@@ -28,12 +30,11 @@ def _add_stream_like(out, stream):
         return out.add_stream_from_template(stream)       # PyAV 14+
 
 
-def join_parts(parts, out_path):
-    """Copy the first video/audio stream of each part into one MP4,
+def _mux(parts, tmp, fmt):
+    """Copy the first video/audio stream of each part into one container,
     interleaving packets by time so memory use stays small."""
     import av
-    tmp = out_path + ".joining.mp4"
-    out = av.open(tmp, "w", format="mp4")
+    out = av.open(tmp, "w", format=fmt)
     inputs, feeds = [], []
     try:
         for path in parts:
@@ -66,7 +67,28 @@ def join_parts(parts, out_path):
         out.close()
         for ic in inputs:
             ic.close()
-    os.replace(tmp, out_path)
+
+
+def join_parts(parts, out_path):
+    """Join video+audio into one file. Tries MP4 first (most compatible); if that
+    container rejects the codecs (e.g. VP9), falls back to MKV. Returns the final
+    path, whose extension may differ from out_path."""
+    base = os.path.splitext(out_path)[0]
+    last_err = None
+    for fmt, ext in (("mp4", ".mp4"), ("matroska", ".mkv")):
+        final = base + ext
+        tmp = final + ".joining"
+        try:
+            _mux(parts, tmp, fmt)
+            os.replace(tmp, final)
+            return final
+        except Exception as e:
+            last_err = e
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    raise last_err or RuntimeError("could not join streams")
 
 
 def make_join_pp(yt_dlp):
@@ -81,10 +103,9 @@ def make_join_pp(yt_dlp):
             if len(parts) < 2 or not all(os.path.exists(p) for p in parts):
                 return [], info              # already joined (ffmpeg) or a single file
             base = re.sub(r"\.f[\w-]+\.\w+$", "", parts[0])
-            final = f"{base}.mp4"
-            self.to_screen(f"Joining video and audio into {os.path.basename(final)}")
+            self.to_screen("Joining video and audio…")
             try:
-                join_parts(parts, final)
+                final = join_parts(parts, f"{base}.mp4")
             except Exception as e:                # keep the parts rather than lose the download
                 self.report_warning(f"Couldn't join video and audio ({e}); "
                                     "kept them as separate files")
@@ -95,7 +116,7 @@ def make_join_pp(yt_dlp):
                 except OSError:
                     pass
             info["filepath"] = final
-            info["ext"] = "mp4"
+            info["ext"] = os.path.splitext(final)[1].lstrip(".")
             return [], info
 
     return PyAVJoinPP
@@ -179,6 +200,7 @@ def run(job):
             out, yt.get("folder", "%(uploader,channel|YouTube)s"), "%(title).120B [%(id)s].%(ext)s")},
         "windowsfilenames": True,                 # Android shared storage rejects : ? * etc.
         "format": AUDIO_FORMAT if yt.get("audio_only") else yt.get("format", VIDEO_FORMAT),
+        "format_sort": FORMAT_SORT,
         "merge_output_format": "mp4",
         "ignoreerrors": True,                     # keep going; also lets parts download without ffmpeg
         "download_archive": os.path.join(out, ".downloaded-youtube.txt"),
