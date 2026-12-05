@@ -194,6 +194,10 @@ def build_args(site, url, out_dir, auth_token, images, videos, retweets, site_co
         # Android's shared storage rejects : ? * " < > | \ in file names
         "-o", "path-restrict=windows",
     ]
+    if site_ua:
+        # Send the same browser identity the login session was created with, or
+        # Instagram (and others) reject the session cookie as suspicious (401).
+        args += ["-o", "user-agent=" + site_ua]
     if rename:
         # temporary name carrying the post's date; the engine renames it to
         # "<profile> <date time>.<ext>" right after it's saved
