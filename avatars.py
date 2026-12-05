@@ -74,6 +74,15 @@ def _snapchat_avatar(name):
                 return url
         except (ValueError, KeyError, TypeError):
             pass
+    # Flight format: the data lives in escaped strings, so rebuild it first.
+    try:
+        import snapext
+        flight = snapext._flight_text(html)
+        m = re.search(r'"profilePictureUrl":"(https://[^"\\]+)"', flight)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
     m = re.search(r'"profilePictureUrl":"(https://[^"\\]+)"', html)
     return m.group(1) if m else None
 
