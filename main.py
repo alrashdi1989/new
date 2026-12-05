@@ -45,7 +45,7 @@ from links import (RESERVED, FB_RESERVED, parse_username, IG_RESERVED, IMAGE_EXT
                    is_ig_profile, resolve_link, parse_links, build_args, output_dir,
                    pretty_path)
 
-APP_VERSION = "7.17"
+APP_VERSION = "7.18"
 
 
 
@@ -2867,6 +2867,35 @@ class Root(FloatLayout):
         import dlarchive
         return dlarchive.path(App.get_running_app().user_data_dir)
 
+    def show_last_crash(self):
+        """If the app hit an error last time, offer to copy the details."""
+        path = os.path.join(App.get_running_app().user_data_dir, "last_crash.txt")
+        try:
+            with open(path, encoding="utf-8") as f:
+                txt = f.read().strip()
+        except OSError:
+            return
+        if not txt:
+            return
+
+        def copy_details():
+            try:
+                from kivy.core.clipboard import Clipboard
+                Clipboard.copy(txt)
+                self.toast("Crash details copied — paste them here to share.")
+            except Exception:
+                pass
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+        ConfirmPopup(on_ok=copy_details,
+                     title="The app closed unexpectedly",
+                     message=("Something went wrong recently. Tap Copy details and "
+                              "send them so it can be fixed."),
+                     ok_text="Copy details").open()
+
     def show_tutorial(self, *_):
         TutorialPopup().open()
 
@@ -4266,13 +4295,65 @@ class Root(FloatLayout):
             self.sync_push()
 
 
+_CRASH_DIR = None
+
+
+def _write_crash(where, txt):
+    """Append a crash traceback to last_crash.txt so it can be reported."""
+    try:
+        import time as _t
+        d = _CRASH_DIR or "."
+        line = ("\n===== %s · %s · v%s =====\n%s"
+                % (_t.strftime("%Y-%m-%d %H:%M:%S"), where, APP_VERSION, txt))
+        path = os.path.join(d, "last_crash.txt")
+        old = ""
+        try:
+            with open(path, encoding="utf-8") as f:
+                old = f.read()[-6000:]      # keep it small
+        except OSError:
+            pass
+        with open(path, "w", encoding="utf-8") as f:
+            f.write((old + line)[-8000:])
+    except Exception:
+        pass
+
+
+try:
+    from kivy.base import ExceptionHandler, ExceptionManager
+
+    class _CrashHandler(ExceptionHandler):
+        def handle_exception(self, inst):
+            import traceback
+            _write_crash("ui", "".join(traceback.format_exc()))
+            return ExceptionManager.PASS      # log it, but keep the app running
+
+    ExceptionManager.add_handler(_CrashHandler())
+except Exception:
+    pass
+
+
+def _thread_excepthook(args):
+    import traceback
+    _write_crash("thread", "".join(
+        traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+
+
+try:
+    threading.excepthook = _thread_excepthook
+except Exception:
+    pass
+
+
 class XMediaApp(App):
     title = "X Media Downloader"
 
     def build(self):
+        global _CRASH_DIR
+        _CRASH_DIR = self.user_data_dir
         Window.softinput_mode = "below_target"
         Window.clearcolor = (9/255, 12/255, 28/255, 1)
         self.root_widget = Root(JsonStore(os.path.join(self.user_data_dir, "settings.json")))
+        Clock.schedule_once(lambda *_: self.root_widget.show_last_crash(), 2.5)
         if platform == "android":
             Clock.schedule_once(lambda *_: self.root_widget.ensure_access(), 1)
             Clock.schedule_once(lambda *_: request_notifications(), 2)

@@ -201,9 +201,15 @@ def parse_profile(html):
     {"story": [snap, ...], "spotlight": [snap, ...]} where each snap is
     {kind, id, src, title, ts}. Reads both page formats Snapchat uses."""
     groups = {"story": [], "spotlight": []}
-    _parse_next_data(html, groups)
+    try:
+        _parse_next_data(html, groups)
+    except Exception:
+        groups = {"story": [], "spotlight": []}
     if not (groups["story"] or groups["spotlight"]):
-        _parse_flight(html, groups)        # the other format
+        try:
+            _parse_flight(html, groups)    # the other format
+        except Exception:
+            pass
 
     for name, lst in groups.items():       # drop duplicates within a section
         seen, uniq = set(), []
