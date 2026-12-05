@@ -1,22 +1,27 @@
-import sys, requests
+import sys, requests, re, json
 import snapext
-from gallery_dl import extractor, config
-from gallery_dl.extractor.message import Message
 UA=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36")
-USERS=sys.argv[1:] or ["dr_majoood","balhaf123"]
-snapext.register()
-for u in USERS:
-    print("\n===== @%s ====="%u)
-    html=requests.get("https://www.snapchat.com/@"+u,headers={"User-Agent":UA},timeout=30).text
-    g=snapext.parse_profile(html)
-    print("parse_profile -> story:%d spotlight:%d"%(len(g["story"]),len(g["spotlight"])))
-    config.clear(); ex=extractor.find("snapfull:"+u); ex.initialize()
-    urls=[m for m in ex if m[0]==Message.Url]
-    vids=sum(1 for m in urls if m[2]["extension"]=="mp4")
-    print("extractor -> %d media (%d img/%d vid)"%(len(urls),len(urls)-vids,vids))
-    for want in ("jpg","mp4"):
-        pick=next((m for m in urls if m[2]["extension"]==want),None)
-        if not pick: print("  no",want); continue
-        r=requests.get(pick[1],headers={"User-Agent":UA},timeout=30,stream=True)
-        b=r.raw.read(4096) or b""
-        print("  dl %s: HTTP %s type=%s bytes=%d fileid=%s"%(want,r.status_code,r.headers.get("content-type"),len(b),pick[2]["file_id"][:14]))
+u=(sys.argv[1:] or ["balhaf123"])[0]
+html=requests.get("https://www.snapchat.com/@"+u,headers={"User-Agent":UA},timeout=30).text
+print("html bytes:",len(html))
+print("has __NEXT_DATA__:", "__NEXT_DATA__" in html)
+print("push count:", html.count("self.__next_f.push"))
+print("playback in html:", html.count('playback'))
+ft=snapext._flight_text(html)
+print("flight_text len:", len(ft))
+print("playback in flight:", ft.count('"playback"'))
+print("_PLAYBACK matches:", len(list(snapext._PLAYBACK.finditer(ft))))
+# try first match manually
+m=snapext._PLAYBACK.search(ft)
+if m:
+    brace=ft.find("{", m.end()-1)
+    obj=snapext._balanced(ft, brace)
+    print("first obj ok:", bool(obj), "len:", len(obj) if obj else 0)
+    if obj:
+        try:
+            pb=json.loads(obj); print("first kind:", pb.get("kind"), "keys:", list(pb.keys()))
+        except Exception as e:
+            print("parse err:", e, repr(obj[:80]))
+g={"story":[],"spotlight":[]}
+snapext._parse_flight(html, g)
+print("_parse_flight ->", len(g["story"]), len(g["spotlight"]))
