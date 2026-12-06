@@ -45,7 +45,7 @@ from links import (RESERVED, FB_RESERVED, parse_username, IG_RESERVED, IMAGE_EXT
                    is_ig_profile, resolve_link, parse_links, build_args, output_dir,
                    pretty_path)
 
-APP_VERSION = "7.21"
+APP_VERSION = "7.22"
 
 
 
@@ -2883,7 +2883,11 @@ class Root(FloatLayout):
     SYNC_KEYS = ("favorites", "fav_groups", "content", "include", "names", "parallel")
     # Store keys that hold app logins (X is saved under "auth"; the rest under
     # their site name). Only synced when the user turns on "Sync my logins".
-    LOGIN_KEYS = ("auth", "instagram", "tiktok", "facebook", "threads")
+    # Logins that may travel with "Sync my logins". Instagram is deliberately
+    # left out: Instagram restricts accounts for "multiple sessions" when the
+    # same login is used on more than one device, so its session stays on the
+    # device it was created on. ("auth" is the X login.)
+    LOGIN_KEYS = ("auth", "tiktok", "facebook", "threads")
 
     def archive_path(self):
         """The one global download archive, shared by all folders and synced."""

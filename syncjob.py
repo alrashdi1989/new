@@ -19,7 +19,9 @@ PERIOD = 24 * 3600                        # once a day
 
 # Must match main.py.
 SYNC_KEYS = ("favorites", "fav_groups", "content", "include", "names", "parallel")
-LOGIN_KEYS = ("auth", "instagram", "tiktok", "facebook", "threads")
+# Instagram is left out on purpose: it flags accounts for "multiple sessions"
+# when the same login is used on more than one device. ("auth" is the X login.)
+LOGIN_KEYS = ("auth", "tiktok", "facebook", "threads")
 
 
 def store_path(data_dir):
