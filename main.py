@@ -45,7 +45,7 @@ from links import (RESERVED, FB_RESERVED, parse_username, IG_RESERVED, IMAGE_EXT
                    is_ig_profile, resolve_link, parse_links, build_args, output_dir,
                    pretty_path)
 
-APP_VERSION = "7.20"
+APP_VERSION = "7.21"
 
 
 
@@ -521,6 +521,26 @@ if platform == "android":
                     jar[k] = v
         return jar
 
+    def webview_clear(site):
+        """Wipe the in-app browser's cookies for this site so the next login
+        asks for credentials and creates a fresh session."""
+        cm = _CookieManager.getInstance()
+        exp = "expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        for u in SITE_URLS[site]:
+            host = u.split("://", 1)[-1].split("/", 1)[0]
+            reg = "." + ".".join(host.split(".")[-2:])      # e.g. .instagram.com
+            names = {part.strip().split("=")[0]
+                     for part in (cm.getCookie(u) or "").split(";") if part.strip()}
+            for n in names:
+                if not n:
+                    continue
+                for extra in ("", f"; Domain={reg}", f"; Domain={host}"):
+                    cm.setCookie(u, f"{n}=; Path=/; {exp}{extra}")
+        try:
+            cm.flush()
+        except Exception:
+            pass
+
 else:
     def webview_open(url, on_done, on_error):
         pass
@@ -530,6 +550,9 @@ else:
 
     def webview_cookies(site):
         return {}
+
+    def webview_clear(site):
+        pass
 
 
 class LineWriter(io.TextIOBase):
@@ -3475,6 +3498,10 @@ class Root(FloatLayout):
             return
         if site in ROW_IDS and self.store.exists(site):
             self.store.delete(site)
+            try:
+                webview_clear(site)        # also clear the browser session, so a
+            except Exception:              # re-login asks for credentials afresh
+                pass
             state_id, btn_id = ROW_IDS[site]
             self.ids[state_id].text = ""
             self.ids[btn_id].text = "Log in"
