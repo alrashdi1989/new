@@ -2192,33 +2192,46 @@ HARVEST_JS = r'''(function(){
   var T=%s;
   var inp=document.querySelector('#search-form-input')||document.querySelector("input[type='text']")||document.querySelector("input[type='search']");
   if(!inp){return JSON.stringify({status:'loading'});}
-  if(!window.__mdFilled){
-    inp.focus();
-    try{var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;set.call(inp,T);}catch(e){inp.value=T;}
-    inp.dispatchEvent(new Event('input',{bubbles:true}));
-    inp.dispatchEvent(new Event('change',{bubbles:true}));
-    inp.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
-    inp.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
-    var f=document.querySelector('#searchForm')||inp.closest('form');
-    if(f){try{f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));}catch(e){}}
-    var b=document.querySelector(".search-form__button,button[type='submit']");
-    if(b){try{b.click();}catch(e){}}
-    window.__mdFilled=true;
-    return JSON.stringify({status:'submitted'});
-  }
-  try{window.scrollTo(0,document.body.scrollHeight);}catch(e){}
+  // 1) Already have results? collect them (and scroll to pull in more of a grid).
   var links=[];
   document.querySelectorAll('a[href*="media.fastdl.app/get"],a[href*="cdninstagram"],a[href*="fbcdn"]').forEach(function(a){if(a.href)links.push(a.href);});
   if(links.length===0){
     document.querySelectorAll('img.media-content__image,.media-content img,.download-items img').forEach(function(im){if(im.src)links.push(im.src);});
   }
   var seen={},out=[];links.forEach(function(h){if(!seen[h]){seen[h]=1;out.push(h);}});
+  if(out.length){
+    try{window.scrollTo(0,document.body.scrollHeight);}catch(e){}
+    return JSON.stringify({status:'ok',links:out,count:out.length});
+  }
   var body=(document.body.innerText||'');
-  var challenge=!!document.querySelector('iframe[src*="captcha"],iframe[src*="challenges.cloudflare"],iframe[src*="hcaptcha"],iframe[src*="recaptcha"]');
-  var captcha=challenge||/captcha|verify you are human|are you human|checking your browser/i.test(body);
+  // 2) A REAL captcha only: fastdl's own image check, or a *visible* challenge
+  //    frame. The invisible recaptcha "aframe" that AdSense injects everywhere
+  //    is NOT a challenge, so it must not count.
+  var capFrame=!!document.querySelector('iframe[src*="hcaptcha.com"],iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha/api2/bframe"]');
+  var capImg=!!document.querySelector('img[src*="/captcha"],img[src*="captcha?"]');
+  var capText=/enter the characters|verify you are human|are you human|checking your browser|complete the captcha|not a robot/i.test(body);
+  if(capFrame||capImg||capText){return JSON.stringify({status:'captcha'});}
+  // 3) Has the search actually started? (fastdl shows a "please wait" message)
+  var started=/we are downloading|downloading the profile|please wait|preparing|processing/i.test(body);
+  // 4) Not started yet: click the real Download button, throttled, and keep
+  //    retrying — the page's own code may not be ready on the first try.
+  var now=Date.now();
+  if(!started && (!window.__mdLast||now-window.__mdLast>2800)){
+    window.__mdLast=now; window.__mdTries=(window.__mdTries||0)+1;
+    try{inp.focus();}catch(e){}
+    try{var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;set.call(inp,T);}catch(e){inp.value=T;}
+    inp.dispatchEvent(new Event('input',{bubbles:true}));
+    inp.dispatchEvent(new Event('change',{bubbles:true}));
+    var b=document.querySelector('.search-form__button');
+    if(b){try{b.click();}catch(e){}}
+    inp.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
+    var f=document.querySelector('#searchForm')||inp.closest('form');
+    if(f){try{f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));}catch(e){}}
+    return JSON.stringify({status:'submitting',tries:window.__mdTries});
+  }
   var err=null;
-  if(out.length===0 && /Something went wrong|invalid link|not found|is private|try again|no results|unable/i.test(body)) err=body.replace(/\s+/g,' ').slice(0,160);
-  return JSON.stringify({status:(out.length?'ok':(captcha?'captcha':(err?'error':'working'))),links:out,count:out.length,captcha:captcha,error:err});
+  if(!started && /invalid link|not found|is private|no results|unable|could ?n.t|went wrong/i.test(body)) err=body.replace(/\s+/g,' ').slice(0,150);
+  return JSON.stringify({status:(err?'error':(started?'working':'waiting')),error:err});
  }catch(e){return JSON.stringify({status:'jserr',error:String(e)});}
 })();'''
 
@@ -2298,12 +2311,14 @@ class IgHarvest:
                 if self.settle >= self.SETTLE:
                     return self._finish_ok()
             elif st == "captcha":
-                self.on_status("Solve the quick check shown — I'll continue automatically.")
+                self.on_status("Solve the quick check on screen — I'll continue automatically.")
             elif st == "error" and self.ticks >= self.MIN_WAIT and not self.harvested:
                 return self._finish_err(obj.get("error")
                                         or "Couldn't fetch this from Instagram.")
+            elif st == "working":
+                self.on_status("Instagram is preparing the media…")
             else:
-                self.on_status("Loading Instagram…")
+                self.on_status("Opening Instagram…")
         if time.time() - self.t0 > self.TIMEOUT:
             if self.harvested:
                 return self._finish_ok()
