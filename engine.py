@@ -483,7 +483,13 @@ class Job:
                          "big profiles can take a few minutes")
 
         use_gallery = True
-        if self.spec["site"] in ("youtube", "web"):
+        if self.spec.get("tiktok_wv"):
+            # TikTok fetched through the in-app browser (media links already
+            # gathered); just download them from TikTok's CDN.
+            import tiktokext
+            rc, result = tiktokext.run(self)
+            use_gallery = False
+        elif self.spec["site"] in ("youtube", "web"):
             import ytjob
             rc, result = ytjob.run(self)
             use_gallery = False
