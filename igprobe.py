@@ -39,14 +39,14 @@ def run(pw):
                       [page.evaluate("els=>els.map(e=>e.outerHTML)",
                                      page.query_selector_all("input"))])
                 continue
+            form_html = page.evaluate("""() => {
+                const f = document.querySelector('form');
+                return f ? f.outerHTML.slice(0,900) : 'NO FORM';
+            }""")
+            print("FORM:", form_html)
             inp.fill(turl)
-            # submit: click the search button or press Enter
-            btn = page.query_selector("button[type='submit'], form button, .search-form__button, button.btn")
-            if btn:
-                btn.click()
-            else:
-                inp.press("Enter")
-            page.wait_for_timeout(9000)
+            inp.press("Enter")
+            page.wait_for_timeout(11000)
             # look for rendered download links
             links = page.evaluate("""() => {
                 const out = [];
