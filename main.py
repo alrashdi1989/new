@@ -549,6 +549,7 @@ if platform == "android":
     _ig_box = None
     _ig_wv = None
     _ig_cb = None
+    _ig_btn = None
     _ig_click2 = None
     _ig_result = [None]      # latest raw string from evaluateJavascript
 
@@ -566,7 +567,7 @@ if platform == "android":
 
     @run_on_ui_thread
     def ig_open(url, on_cancel):
-        global _ig_box, _ig_wv, _ig_cb, _ig_click2
+        global _ig_box, _ig_wv, _ig_cb, _ig_click2, _ig_btn
         if _ig_box is not None:
             return
         _ig_result[0] = None
@@ -575,7 +576,7 @@ if platform == "android":
         box.setOrientation(_LinearLayout.VERTICAL)
         box.setBackgroundColor(_Color.WHITE)
         btn = _AButton(_activity)
-        btn.setText(_jtext("Cancel  ·  fetching Instagram without login…"))
+        btn.setText(_jtext("Cancel  ·  starting…"))
         _ig_click2 = _ClickListener(on_cancel)
         btn.setOnClickListener(_ig_click2)
         box.addView(btn, _LLParams(-1, -2))
@@ -584,7 +585,16 @@ if platform == "android":
         box.addView(wv, lp)
         _activity.addContentView(box, _VGParams(-1, -1))
         wv.loadUrl(url)
-        _ig_box, _ig_wv, _ig_cb = box, wv, _JsResult()
+        _ig_box, _ig_wv, _ig_cb, _ig_btn = box, wv, _JsResult(), btn
+
+    @run_on_ui_thread
+    def ig_set_bar(text):
+        if _ig_btn is None:
+            return
+        try:
+            _ig_btn.setText(_jtext("Cancel  ·  " + text))
+        except Exception:
+            pass
 
     @run_on_ui_thread
     def ig_eval(script):
@@ -633,6 +643,9 @@ else:
         pass
 
     def ig_open(url, on_cancel):
+        pass
+
+    def ig_set_bar(text):
         pass
 
     def ig_eval(script):
@@ -2210,14 +2223,16 @@ HARVEST_JS = r'''(function(){
   var capFrame=!!document.querySelector('iframe[src*="hcaptcha.com"],iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha/api2/bframe"]');
   var capImg=!!document.querySelector('img[src*="/captcha"],img[src*="captcha?"]');
   var capText=/enter the characters|verify you are human|are you human|checking your browser|complete the captcha|not a robot/i.test(body);
-  if(capFrame||capImg||capText){return JSON.stringify({status:'captcha'});}
+  if(capFrame||capImg||capText){try{window.scrollTo(0,0);}catch(e){} return JSON.stringify({status:'captcha'});}
   // 3) Has the search actually started? (fastdl shows a "please wait" message)
   var started=/we are downloading|downloading the profile|please wait|preparing|processing/i.test(body);
   // 4) Not started yet: click the real Download button, throttled, and keep
-  //    retrying — the page's own code may not be ready on the first try.
+  //    retrying — the page's own code may not be ready on the first try. Keep the
+  //    page at the top so the box, the button and any check stay in view.
   var now=Date.now();
   if(!started && (!window.__mdLast||now-window.__mdLast>2800)){
     window.__mdLast=now; window.__mdTries=(window.__mdTries||0)+1;
+    try{window.scrollTo(0,0);}catch(e){}
     try{inp.focus();}catch(e){}
     try{var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;set.call(inp,T);}catch(e){inp.value=T;}
     inp.dispatchEvent(new Event('input',{bubbles:true}));
@@ -2240,9 +2255,10 @@ class IgHarvest:
     """Drives the fastdl.app WebView to collect a link's Instagram media,
     without the person logging in. Calls on_done(list_of_hrefs) when the page
     settles, or on_error(message)."""
-    TIMEOUT = 80     # overall seconds before giving up
+    TIMEOUT = 120    # overall seconds before giving up
     SETTLE = 4       # ticks with no new links => the page has finished loading
     MIN_WAIT = 3     # don't trust an "empty/error" read in the first few ticks
+    ASSIST_AFTER = 14  # if auto-start stalls this long, ask the person to tap it
 
     def __init__(self, target, on_done, on_error, on_status):
         self.target = target
@@ -2251,8 +2267,13 @@ class IgHarvest:
         self.t0 = time.time()
         self.ticks = self.settle = 0
         self.done = False
+        self.assisting = False
         self._clock = None
         self._js = HARVEST_JS % json.dumps(target)
+
+    def _bar(self, short, status=None):
+        ig_set_bar(short)
+        self.on_status(status or short)
 
     def start(self):
         if platform != "android":
@@ -2307,18 +2328,29 @@ class IgHarvest:
                         self.seen.add(h)
                         self.harvested.append(h)
                 self.settle = 0 if len(self.seen) > before else self.settle + 1
-                self.on_status(f"Found {len(self.harvested)} item{'s' if len(self.harvested) != 1 else ''}…")
+                n = len(self.harvested)
+                self._bar(f"got {n} — saving…", f"Found {n} item{'s' if n != 1 else ''}…")
                 if self.settle >= self.SETTLE:
                     return self._finish_ok()
             elif st == "captcha":
-                self.on_status("Solve the quick check on screen — I'll continue automatically.")
+                self.assisting = True
+                self._bar("solve the check shown ↑",
+                          "Solve the check at the top — I'll continue automatically.")
             elif st == "error" and self.ticks >= self.MIN_WAIT and not self.harvested:
                 return self._finish_err(obj.get("error")
                                         or "Couldn't fetch this from Instagram.")
             elif st == "working":
-                self.on_status("Instagram is preparing the media…")
+                self._bar("Instagram is preparing…")
+            elif self.assisting:
+                self._bar("tap the blue Download button ↑",
+                          "Tap the blue Download button at the top (or solve any check).")
             else:
-                self.on_status("Opening Instagram…")
+                tries = obj.get("tries") or ""
+                self._bar(f"starting… {tries}".strip(), "Opening Instagram…")
+        # auto-start stalled → let the person tap it themselves; keep harvesting
+        if (not self.assisting and not self.harvested
+                and time.time() - self.t0 > self.ASSIST_AFTER):
+            self.assisting = True
         if time.time() - self.t0 > self.TIMEOUT:
             if self.harvested:
                 return self._finish_ok()
