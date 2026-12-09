@@ -380,6 +380,12 @@ def request_notifications():
 
 # ---------- Android WebView login helpers ----------
 WEBVIEW_UA = [""]   # browser identity used for in-app logins
+# For the TikTok harvester: a DESKTOP browser identity. TikTok's mobile web
+# tries to deep-link into the TikTok app (snssdk1233://…), which a WebView can't
+# open (ERR_UNKNOWN_URL_SCHEME); the desktop site has no app to jump to, so it
+# loads the video inline with the same embedded JSON.
+TK_DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
 
 def login_ua():
@@ -572,6 +578,10 @@ if platform == "android":
             return
         _tk_result[0] = None
         wv = _make_webview(url)
+        try:                           # desktop identity -> no app deep-link
+            wv.getSettings().setUserAgentString(TK_DESKTOP_UA)
+        except Exception:
+            pass
         box = _LinearLayout(_activity)
         box.setOrientation(_LinearLayout.VERTICAL)
         box.setBackgroundColor(_Color.WHITE)
@@ -4397,7 +4407,7 @@ class Root(FloatLayout):
             user = next((l[1] for l in links if l[0] == "tiktok"), "tiktok")
             out = output_dir(self.save_dir, "tiktok", user)
             data_dir = App.get_running_app().user_data_dir
-            ua = login_ua() or tiktokext.UA
+            ua = TK_DESKTOP_UA        # match the WebView that captured the links
             jobs.append({"args": [], "out": out, "out_label": pretty_path(out),
                          "site": "tiktok", "user": user,
                          "status_dir": self.status_dir,
