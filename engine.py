@@ -483,13 +483,7 @@ class Job:
                          "big profiles can take a few minutes")
 
         use_gallery = True
-        if self.spec.get("ig_public"):
-            # Instagram without login: media links already gathered by the
-            # in-app browser; just fetch them straight from Instagram's CDN.
-            import igpublic
-            rc, result = igpublic.run(self)
-            use_gallery = False
-        elif self.spec["site"] in ("youtube", "web"):
+        if self.spec["site"] in ("youtube", "web"):
             import ytjob
             rc, result = ytjob.run(self)
             use_gallery = False

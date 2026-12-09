@@ -41,7 +41,6 @@ from kivy.uix.togglebutton import ToggleButton
 from kivy.utils import platform
 
 import engine
-import igpublic
 from links import (RESERVED, FB_RESERVED, parse_username, IG_RESERVED, IMAGE_EXT, VIDEO_EXT, SITE_NAMES, FOLDERS, WEB_FORMAT_HINT,
                    is_ig_profile, resolve_link, parse_links, build_args, output_dir,
                    pretty_path)
@@ -542,93 +541,6 @@ if platform == "android":
         except Exception:
             pass
 
-    # ---------- Instagram-without-login harvester (fastdl.app in a WebView) ----
-    # A second, hidden-from-login WebView that loads the public downloader page,
-    # runs its own code (which signs the request and clears the browser check),
-    # and hands back the media links it rendered. See igpublic.py for why.
-    _ig_box = None
-    _ig_wv = None
-    _ig_cb = None
-    _ig_btn = None
-    _ig_click2 = None
-    _ig_result = [None]      # latest raw string from evaluateJavascript
-
-    class _JsResult(PythonJavaClass):
-        __javainterfaces__ = ["android/webkit/ValueCallback"]
-        __javacontext__ = "app"
-
-        @java_method("(Ljava/lang/Object;)V")
-        def onReceiveValue(self, value):
-            try:
-                _ig_result[0] = (None if value is None
-                                 else cast("java.lang.String", value).toString())
-            except Exception:
-                _ig_result[0] = None
-
-    @run_on_ui_thread
-    def ig_open(url, on_cancel):
-        global _ig_box, _ig_wv, _ig_cb, _ig_click2, _ig_btn
-        if _ig_box is not None:
-            return
-        _ig_result[0] = None
-        wv = _make_webview(url)
-        box = _LinearLayout(_activity)
-        box.setOrientation(_LinearLayout.VERTICAL)
-        box.setBackgroundColor(_Color.WHITE)
-        btn = _AButton(_activity)
-        btn.setText(_jtext("Cancel  ·  starting…"))
-        _ig_click2 = _ClickListener(on_cancel)
-        btn.setOnClickListener(_ig_click2)
-        box.addView(btn, _LLParams(-1, -2))
-        lp = _LLParams(-1, 0)
-        lp.weight = 1.0
-        box.addView(wv, lp)
-        _activity.addContentView(box, _VGParams(-1, -1))
-        wv.loadUrl(url)
-        _ig_box, _ig_wv, _ig_cb, _ig_btn = box, wv, _JsResult(), btn
-
-    @run_on_ui_thread
-    def ig_set_bar(text):
-        if _ig_btn is None:
-            return
-        try:
-            _ig_btn.setText(_jtext("Cancel  ·  " + text))
-        except Exception:
-            pass
-
-    @run_on_ui_thread
-    def ig_eval(script):
-        if _ig_wv is None:
-            return
-        try:
-            _ig_wv.evaluateJavascript(script, _ig_cb)
-        except Exception:
-            pass
-
-    @run_on_ui_thread
-    def ig_close():
-        global _ig_box, _ig_wv
-        if _ig_box is None:
-            return
-        box, wv = _ig_box, _ig_wv
-        _ig_box = _ig_wv = None
-        try:
-            parent = box.getParent()
-            if parent is not None:
-                cast("android.view.ViewGroup", parent).removeView(box)
-        except Exception:
-            pass
-        try:
-            wv.stopLoading()
-            wv.destroy()
-        except Exception:
-            pass
-
-    def ig_pop_result():
-        v = _ig_result[0]
-        _ig_result[0] = None
-        return v
-
 else:
     def webview_open(url, on_done, on_error):
         pass
@@ -641,21 +553,6 @@ else:
 
     def webview_clear(site):
         pass
-
-    def ig_open(url, on_cancel):
-        pass
-
-    def ig_set_bar(text):
-        pass
-
-    def ig_eval(script):
-        pass
-
-    def ig_close():
-        pass
-
-    def ig_pop_result():
-        return None
 
 
 class LineWriter(io.TextIOBase):
@@ -2193,169 +2090,6 @@ class ConfirmPopup(ModalView):
         self.dismiss()
         if self._on_ok:
             self._on_ok()
-
-
-FASTDL_URL = igpublic.FASTDL
-
-# JS run inside the fastdl.app WebView: first fill the box and submit the link,
-# then on later ticks read back the rendered download links (and notice a
-# captcha / browser check so the person can clear it). Returns a JSON string.
-HARVEST_JS = r'''(function(){
- try{
-  var T=%s;
-  var inp=document.querySelector('#search-form-input')||document.querySelector("input[type='text']")||document.querySelector("input[type='search']");
-  if(!inp){return JSON.stringify({status:'loading'});}
-  // 1) Already have results? collect them (and scroll to pull in more of a grid).
-  var links=[];
-  document.querySelectorAll('a[href*="media.fastdl.app/get"],a[href*="cdninstagram"],a[href*="fbcdn"]').forEach(function(a){if(a.href)links.push(a.href);});
-  if(links.length===0){
-    document.querySelectorAll('img.media-content__image,.media-content img,.download-items img').forEach(function(im){if(im.src)links.push(im.src);});
-  }
-  var seen={},out=[];links.forEach(function(h){if(!seen[h]){seen[h]=1;out.push(h);}});
-  if(out.length){
-    try{window.scrollTo(0,document.body.scrollHeight);}catch(e){}
-    return JSON.stringify({status:'ok',links:out,count:out.length});
-  }
-  var body=(document.body.innerText||'');
-  // 2) A REAL captcha only: fastdl's own image check, or a *visible* challenge
-  //    frame. The invisible recaptcha "aframe" that AdSense injects everywhere
-  //    is NOT a challenge, so it must not count.
-  var capFrame=!!document.querySelector('iframe[src*="hcaptcha.com"],iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha/api2/bframe"]');
-  var capImg=!!document.querySelector('img[src*="/captcha"],img[src*="captcha?"]');
-  var capText=/enter the characters|verify you are human|are you human|checking your browser|complete the captcha|not a robot/i.test(body);
-  if(capFrame||capImg||capText){try{window.scrollTo(0,0);}catch(e){} return JSON.stringify({status:'captcha'});}
-  // 3) Has the search actually started? (fastdl shows a "please wait" message)
-  var started=/we are downloading|downloading the profile|please wait|preparing|processing/i.test(body);
-  // 4) Not started yet: click the real Download button, throttled, and keep
-  //    retrying — the page's own code may not be ready on the first try. Keep the
-  //    page at the top so the box, the button and any check stay in view.
-  var now=Date.now();
-  if(!started && (!window.__mdLast||now-window.__mdLast>2800)){
-    window.__mdLast=now; window.__mdTries=(window.__mdTries||0)+1;
-    try{window.scrollTo(0,0);}catch(e){}
-    try{inp.focus();}catch(e){}
-    try{var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;set.call(inp,T);}catch(e){inp.value=T;}
-    inp.dispatchEvent(new Event('input',{bubbles:true}));
-    inp.dispatchEvent(new Event('change',{bubbles:true}));
-    var b=document.querySelector('.search-form__button');
-    if(b){try{b.click();}catch(e){}}
-    inp.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
-    var f=document.querySelector('#searchForm')||inp.closest('form');
-    if(f){try{f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));}catch(e){}}
-    return JSON.stringify({status:'submitting',tries:window.__mdTries});
-  }
-  var err=null;
-  if(!started && /invalid link|not found|is private|no results|unable|could ?n.t|went wrong/i.test(body)) err=body.replace(/\s+/g,' ').slice(0,150);
-  return JSON.stringify({status:(err?'error':(started?'working':'waiting')),error:err});
- }catch(e){return JSON.stringify({status:'jserr',error:String(e)});}
-})();'''
-
-
-class IgHarvest:
-    """Drives the fastdl.app WebView to collect a link's Instagram media,
-    without the person logging in. Calls on_done(list_of_hrefs) when the page
-    settles, or on_error(message)."""
-    TIMEOUT = 120    # overall seconds before giving up
-    SETTLE = 4       # ticks with no new links => the page has finished loading
-    MIN_WAIT = 3     # don't trust an "empty/error" read in the first few ticks
-    ASSIST_AFTER = 14  # if auto-start stalls this long, ask the person to tap it
-
-    def __init__(self, target, on_done, on_error, on_status):
-        self.target = target
-        self.on_done, self.on_error, self.on_status = on_done, on_error, on_status
-        self.harvested, self.seen = [], set()
-        self.t0 = time.time()
-        self.ticks = self.settle = 0
-        self.done = False
-        self.assisting = False
-        self._clock = None
-        self._js = HARVEST_JS % json.dumps(target)
-
-    def _bar(self, short, status=None):
-        ig_set_bar(short)
-        self.on_status(status or short)
-
-    def start(self):
-        if platform != "android":
-            self.on_error("Instagram-without-login needs the Android app.")
-            return
-        ig_open(FASTDL_URL, self._cancel)
-        self._clock = Clock.schedule_interval(self._tick, 1.0)
-
-    def _stop(self):
-        self.done = True
-        if self._clock:
-            self._clock.cancel()
-            self._clock = None
-        ig_close()
-
-    def _finish_ok(self):
-        if self.done:
-            return
-        self._stop()
-        self.on_done(list(self.harvested))
-
-    def _finish_err(self, msg):
-        if self.done:
-            return
-        self._stop()
-        self.on_error(msg)
-
-    def _cancel(self, *a):
-        # may be called from the Android UI thread (Cancel button); hop to Kivy's
-        Clock.schedule_once(lambda *_: self._finish_err("cancelled"), 0)
-
-    def _tick(self, *a):
-        if self.done:
-            return
-        self.ticks += 1
-        raw = ig_pop_result()
-        obj = None
-        if raw and raw != "null":
-            try:
-                obj = json.loads(raw)
-                if isinstance(obj, str):
-                    obj = json.loads(obj)
-            except Exception:
-                obj = None
-        ig_eval(self._js)                       # kick off the next read
-        if isinstance(obj, dict):
-            st = obj.get("status")
-            if st == "ok":
-                before = len(self.seen)
-                for h in obj.get("links") or []:
-                    if h not in self.seen:
-                        self.seen.add(h)
-                        self.harvested.append(h)
-                self.settle = 0 if len(self.seen) > before else self.settle + 1
-                n = len(self.harvested)
-                self._bar(f"got {n} — saving…", f"Found {n} item{'s' if n != 1 else ''}…")
-                if self.settle >= self.SETTLE:
-                    return self._finish_ok()
-            elif st == "captcha":
-                self.assisting = True
-                self._bar("solve the check shown ↑",
-                          "Solve the check at the top — I'll continue automatically.")
-            elif st == "error" and self.ticks >= self.MIN_WAIT and not self.harvested:
-                return self._finish_err(obj.get("error")
-                                        or "Couldn't fetch this from Instagram.")
-            elif st == "working":
-                self._bar("Instagram is preparing…")
-            elif self.assisting:
-                self._bar("tap the blue Download button ↑",
-                          "Tap the blue Download button at the top (or solve any check).")
-            else:
-                tries = obj.get("tries") or ""
-                self._bar(f"starting… {tries}".strip(), "Opening Instagram…")
-        # auto-start stalled → let the person tap it themselves; keep harvesting
-        if (not self.assisting and not self.harvested
-                and time.time() - self.t0 > self.ASSIST_AFTER):
-            self.assisting = True
-        if time.time() - self.t0 > self.TIMEOUT:
-            if self.harvested:
-                return self._finish_ok()
-            return self._finish_err("Timed out fetching from Instagram. "
-                                    "Try again, or log in for reliable downloads.")
 
 
 class BusyPopup(ModalView):
@@ -4258,95 +3992,6 @@ class Root(FloatLayout):
     def lanes(self):
         return getattr(self, "_lanes", None) or [self.status_dir]
 
-    # ---- Instagram without login (fetch public media via the in-app browser) ----
-    def _start_ig_nologin(self, links, bad):
-        if not (self.images.active or self.videos.active):
-            self.set_status("Pick Photos and/or Videos.")
-            self.set_state(ERR)
-            return
-        if not self.ensure_access():
-            self.set_status("Allow file access, then tap Download again.")
-            return
-        self._ig_queue = [l for l in links if l[0] == "instagram"]
-        self._ig_other = [l for l in links if l[0] != "instagram"]
-        self._ig_items = {}
-        self._ig_all_links = links
-        self._ig_bad = bad
-        self._harvesting = True
-        self.busy = True
-        self.set_state(BUSY)
-        self.log.text = ""
-        self._harvest_next()
-
-    def _harvest_next(self):
-        if not self._ig_queue:
-            self._ig_finished()
-            return
-        site, user, gurl = self._ig_queue[0]
-        self.set_status(f"Instagram @{user}: fetching without login…")
-
-        def on_status(msg, user=user):
-            self.set_status(f"@{user}: {msg}")
-
-        def on_done(hrefs, gurl=gurl, user=user):
-            items = igpublic.items_from_links(hrefs)
-            items = [it for it in items
-                     if (it["kind"] == "video" and self.videos.active)
-                     or (it["kind"] == "image" and self.images.active)]
-            self._ig_items[gurl] = items
-            self.write(f"@{user}: {len(items)} item(s) found.")
-            self._ig_queue.pop(0)
-            Clock.schedule_once(lambda *_: self._harvest_next(), 0.3)
-
-        def on_err(msg, gurl=gurl, user=user):
-            if msg == "cancelled":
-                self._ig_queue = []
-                self._harvesting = False
-                self.busy = False
-                self.set_state(IDLE)
-                self.set_status("Cancelled.")
-                return
-            self.write(f"Instagram @{user}: {msg}")
-            self._ig_items[gurl] = []
-            self._ig_queue.pop(0)
-            Clock.schedule_once(lambda *_: self._harvest_next(), 0.3)
-
-        self._harvester = IgHarvest(gurl, on_done, on_err, on_status)
-        self._harvester.start()
-
-    def _ig_finished(self):
-        self._harvesting = False
-        links, bad = self._ig_all_links, self._ig_bad
-        jobs = []
-        if self._ig_other:
-            other_jobs, problem = self.build_jobs(self._ig_other)
-            if problem:
-                self.busy = False
-                self.set_state(ERR)
-                self.set_status(problem)
-                return
-            jobs += other_jobs
-        data_dir = App.get_running_app().user_data_dir
-        ua = login_ua() or igpublic.UA
-        total = 0
-        for site, user, gurl in [l for l in links if l[0] == "instagram"]:
-            items = self._ig_items.get(gurl, [])
-            total += len(items)
-            out = output_dir(self.save_dir, "instagram", user)
-            jobs.append({"args": [], "out": out, "out_label": pretty_path(out),
-                         "site": "instagram", "user": user,
-                         "status_dir": self.status_dir,
-                         "ig_public": {"items": items, "data_dir": data_dir,
-                                       "user": user, "ua": ua}})
-        if total == 0 and not self._ig_other:
-            self.busy = False
-            self.set_state(ERR)
-            self.set_status("No public media found — the profile may be private, "
-                            "or log in to Instagram for full access.")
-            return
-        self.busy = False          # _launch turns it back on and starts polling
-        self._launch(jobs, links, bad)
-
     def build_jobs(self, links):
         """Turn links into download jobs with the current options.
         Returns (jobs, problem) — problem is a message for the user, or None."""
@@ -4399,24 +4044,12 @@ class Root(FloatLayout):
         return jobs, None
 
     def start(self, text=None):
-        if getattr(self, "_harvesting", False):
-            # a second tap while fetching Instagram-without-login = cancel it
-            h = getattr(self, "_harvester", None)
-            if h:
-                h._cancel()
-            return
         if self.busy:
             for d in self.lanes:
                 engine.request_cancel(d)
             self.set_status("Stopping…")
             return
         links, bad = parse_links(self.url.text if text is None else text)
-        if (platform == "android" and any(l[0] == "instagram" for l in links)
-                and not self.store.exists("instagram")):
-            # Not logged in to Instagram: fetch public media through the in-app
-            # browser instead of asking the person to log in.
-            self._start_ig_nologin(links, bad)
-            return
         jobs, problem = self.build_jobs(links)
         if problem:
             self.set_status(problem)
