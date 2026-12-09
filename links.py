@@ -217,6 +217,9 @@ def build_args(site, url, out_dir, auth_token, images, videos, retweets, site_co
             args += ["-o", 'cookies={"auth_token": "%s"}' % auth_token.strip()]
     elif site == "tiktok":
         args += ["-o", "audio=false", "-o", "covers=false"]
+        # TikTok serves a blank "bot" page to requests that don't have a real
+        # browser's TLS fingerprint. Impersonate Chrome (needs curl_cffi, below).
+        args += ["-o", "impersonate=chrome"]
         if url.endswith("/posts"):
             # List profile videos with yt-dlp first (kept up to date with TikTok's
             # site changes); the engine falls back to its own method if that fails.
