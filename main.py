@@ -2259,20 +2259,24 @@ TK_EXTRACT_JS = r'''(function(){
   var txt=el?el.textContent:'';
   var sigi=false;
   if(!txt){var s=document.getElementById('SIGI_STATE');if(s){txt=s.textContent;sigi=true;}}
+  var body=(document.body.innerText||'');
+  var captcha=/verify to continue|captcha|security check|slide to complete|drag the|puzzle/i.test(body);
+  var login=/log in to tiktok|sign up for tiktok|log in to follow|log in to continue/i.test(body);
   if(!txt||txt.length<50){
-    var body=(document.body.innerText||'');
-    if(/verify to continue|captcha|security check|slide to complete|drag the|puzzle/i.test(body)) return JSON.stringify({status:'captcha'});
-    return JSON.stringify({status:'loading'});
+    if(captcha) return JSON.stringify({status:'captcha'});
+    return JSON.stringify({status:'loading', login:login});
   }
   var data=JSON.parse(txt);
   if(sigi){ var arr=[]; var im=data.ItemModule||{}; for(var k in im) arr.push(im[k]);
-            return JSON.stringify(arr.length?{status:'ok',items:items(arr)}:{status:'bot'}); }
-  var vd=(data.__DEFAULT_SCOPE__||{})['webapp.video-detail'];
-  if(!vd) return JSON.stringify({status:'bot'});
+            return JSON.stringify(arr.length?{status:'ok',items:items(arr)}:{status:'bot',scopes:['sigi'],login:login}); }
+  var scope=data.__DEFAULT_SCOPE__||{};
+  var vd=scope['webapp.video-detail'];
+  if(!vd) return JSON.stringify({status:(captcha?'captcha':'bot'),scopes:Object.keys(scope).slice(0,8),login:login});
   var it=(vd.itemInfo||{}).itemStruct;
   if(!it) return JSON.stringify({status:'gone',code:vd.statusCode});
-  return JSON.stringify({status:'ok',items:items([it])});
- }catch(e){return JSON.stringify({status:'err',e:String(e)});}
+  var md=items([it]);
+  return JSON.stringify({status:(md.length?'ok':'nomedia'),items:md});
+ }catch(e){return JSON.stringify({status:'err',e:String(e).slice(0,80)});}
 })();'''
 
 # Run on a TikTok profile page: scroll and collect the video/photo links.
@@ -2315,6 +2319,7 @@ class TikTokHarvest:
         self.scrolls = self.last_links = self.settle = 0
         self.page_t0 = 0
         self.loaded = False
+        self.last_detail = ""
 
     def start(self):
         if platform != "android":
@@ -2388,6 +2393,10 @@ class TikTokHarvest:
                     self._bar("solve the check shown ↑",
                               "Solve the check on screen — I'll continue.")
                     return
+                if obj.get("status") == "err":
+                    self.last_detail = "page error: %s" % (obj.get("e") or "")
+                elif obj.get("loginwall"):
+                    self.last_detail = "login wall"
                 for h in obj.get("links") or []:
                     if h not in self.seen_links and len(self.videos) < self.PROFILE_CAP:
                         self.seen_links.add(h)
@@ -2408,25 +2417,34 @@ class TikTokHarvest:
                         self.phase = "fetch"
                         self._goto(self.videos[0])
                     else:
-                        return self._finish_err("Couldn't read this profile — "
-                                                "TikTok may be blocking it. Log in to "
-                                                "TikTok in the app, or try a single video link.")
+                        return self._finish_err(
+                            "Couldn't read this profile (" + (self.last_detail
+                            or "no video links on the page") + "). Log in to TikTok "
+                            "in the app, or paste a single video link instead.")
             return
         # ---- fetch phase: one post page at a time ----
         tk_eval(TK_EXTRACT_JS)
         n = len(self.videos)
-        self._bar(f"post {self.vi + 1}/{n} · {len(self.items)} got",
-                  f"Fetching post {self.vi + 1} of {n}…")
         advance = False
+        st = obj.get("status") if isinstance(obj, dict) else "…"
+        self._bar(f"post {self.vi + 1}/{n} · {st} · {len(self.items)} got",
+                  f"Fetching post {self.vi + 1} of {n}… ({st})")
         if isinstance(obj, dict):
-            st = obj.get("status")
+            # remember the most informative state for the final message
+            if st == "bot":
+                self.last_detail = ("TikTok served a bot page"
+                                    + (", and it wants a login" if obj.get("login") else "")
+                                    + " (had: %s)" % ",".join(obj.get("scopes") or []))
+            elif st in ("gone", "nomedia", "err", "loading"):
+                self.last_detail = f"{st}" + (": %s" % obj.get("e") if obj.get("e") else "") \
+                                   + (" · login wall" if obj.get("login") else "")
             if st == "ok":
                 for it in obj.get("items") or []:
                     if it.get("id") not in self.seen_ids:
                         self.seen_ids.add(it.get("id"))
                         self.items.append(it)
                 advance = True
-            elif st in ("bot", "gone", "err"):
+            elif st in ("bot", "gone", "nomedia", "err"):
                 advance = True            # this one won't come; skip it
             elif st == "captcha":
                 self.assisting = True
@@ -2442,9 +2460,11 @@ class TikTokHarvest:
             elif self.items:
                 return self._finish_ok()
             else:
-                return self._finish_err("TikTok didn't return any videos. "
-                                        "Log in to TikTok in the app and try again "
-                                        "(TikTok account → Log in).")
+                detail = self.last_detail or "no data on the page"
+                return self._finish_err(
+                    f"TikTok returned no video ({detail}). "
+                    "Make sure you're logged in to TikTok in the app "
+                    "(TikTok account → Log in), then try again.")
 
 
 class BusyPopup(ModalView):
