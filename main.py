@@ -2230,104 +2230,78 @@ class ConfirmPopup(ModalView):
 
 TIKTOK_HOME = "https://www.tiktok.com/"
 
-# Run inside a loaded TikTok video page: pull the media straight out of the
-# page's embedded JSON and return a small result (never the whole blob).
-TK_EXTRACT_JS = r'''(function(){
+# Injected repeatedly into the loaded TikTok page. Logged-in TikTok is a live
+# app: the video data isn't in the static HTML, it comes over the network as the
+# page runs. So we hook fetch/XHR, collect every post object TikTok loads (plus
+# anything in the static rehydration script), scroll to pull in more, and return
+# the media we've gathered so far.
+TK_CAPTURE_JS = r'''(function(){
  try{
-  try{document.querySelectorAll('video').forEach(function(v){v.muted=true;try{v.pause();}catch(e){}});}catch(e){}
-  function best(v){
-    if(v.downloadAddr) return v.downloadAddr;
-    if(v.playAddr) return v.playAddr;
-    var br=v.bitrateInfo||[];
-    for(var i=0;i<br.length;i++){var ul=((br[i].PlayAddr||{}).UrlList)||[];if(ul.length)return ul[ul.length-1];}
-    return null;
+  if(!window.__mdHook){
+    window.__mdHook=1; window.__mdItems={};
+    window.__mdGrab=function(o,d){
+      if(!o||typeof o!=='object'||d>7)return;
+      try{ if(o.id&&o.author&&(o.video||o.imagePost)){ window.__mdItems[String(o.id)]=o; } }catch(e){}
+      for(var k in o){ try{var v=o[k]; if(v&&typeof v==='object') window.__mdGrab(v,d+1);}catch(e){} }
+    };
+    try{ var of=window.fetch; if(of){ window.fetch=function(){ var p=of.apply(this,arguments);
+      try{ p.then(function(r){ try{ r.clone().json().then(function(j){window.__mdGrab(j,0);},function(){}); }catch(e){} },function(){}); }catch(e){} return p; }; } }catch(e){}
+    try{ var os=XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send=function(){
+      try{ this.addEventListener('load',function(){ try{window.__mdGrab(JSON.parse(this.responseText),0);}catch(e){} }); }catch(e){}
+      return os.apply(this,arguments); }; }catch(e){}
   }
-  function items(list){
-    var out=[];
-    list.forEach(function(it){
-      var author=((it.author||{}).uniqueId)||'tiktok'; var id=String(it.id||'');
-      var ip=it.imagePost||{};
-      if(ip.images&&ip.images.length){
-        ip.images.forEach(function(im,ix){var u=((im.imageURL||{}).urlList)||[];if(u.length)out.push({url:u[0],id:'tiktok_'+id+'_'+ix,kind:'image',author:author});});
-      } else {
-        var v=it.video||{}; var u=best(v); if(u)out.push({url:u,id:'tiktok_'+id,kind:'video',author:author});
-      }
-    });
-    return out;
+  try{ var el=document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')||document.getElementById('SIGI_STATE');
+       if(el&&el.textContent&&el.textContent.length>40){ window.__mdGrab(JSON.parse(el.textContent),0); } }catch(e){}
+  try{ document.querySelectorAll('video').forEach(function(v){v.muted=true;}); }catch(e){}
+  try{ window.scrollBy(0, Math.max(800, window.innerHeight)); }catch(e){}
+  function best(v){ if(v.downloadAddr)return v.downloadAddr; if(v.playAddr)return v.playAddr;
+    var br=v.bitrateInfo||[]; for(var i=0;i<br.length;i++){var ul=((br[i].PlayAddr||{}).UrlList)||[];if(ul.length)return ul[ul.length-1];} return null; }
+  var out=[]; var items=window.__mdItems||{};
+  for(var id in items){ var it=items[id]; var author=((it.author||{}).uniqueId)||'';
+    var ip=it.imagePost||{};
+    if(ip.images&&ip.images.length){ for(var ix=0;ix<ip.images.length;ix++){ var u=((ip.images[ix].imageURL||{}).urlList)||[]; if(u.length) out.push({url:u[0],id:'tiktok_'+id+'_'+ix,kind:'image',author:author,aid:id}); } }
+    else { var v=it.video||{}; var u=best(v); if(u) out.push({url:u,id:'tiktok_'+id,kind:'video',author:author,aid:id}); }
   }
-  var el=document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
-  var txt=el?el.textContent:'';
-  var sigi=false;
-  if(!txt){var s=document.getElementById('SIGI_STATE');if(s){txt=s.textContent;sigi=true;}}
   var body=(document.body.innerText||'');
   var captcha=/verify to continue|captcha|security check|slide to complete|drag the|puzzle/i.test(body);
-  var login=/log in to tiktok|sign up for tiktok|log in to follow|log in to continue/i.test(body);
-  if(!txt||txt.length<50){
-    if(captcha) return JSON.stringify({status:'captcha'});
-    return JSON.stringify({status:'loading', login:login});
-  }
-  var data=JSON.parse(txt);
-  if(sigi){ var arr=[]; var im=data.ItemModule||{}; for(var k in im) arr.push(im[k]);
-            return JSON.stringify(arr.length?{status:'ok',items:items(arr)}:{status:'bot',scopes:['sigi'],login:login}); }
-  var scope=data.__DEFAULT_SCOPE__||{};
-  var vd=scope['webapp.video-detail'];
-  if(!vd) return JSON.stringify({status:(captcha?'captcha':'bot'),scopes:Object.keys(scope).slice(0,8),login:login});
-  var it=(vd.itemInfo||{}).itemStruct;
-  if(!it) return JSON.stringify({status:'gone',code:vd.statusCode});
-  var md=items([it]);
-  return JSON.stringify({status:(md.length?'ok':'nomedia'),items:md});
- }catch(e){return JSON.stringify({status:'err',e:String(e).slice(0,80)});}
-})();'''
-
-# Run on a TikTok profile page: scroll and collect the video/photo links.
-TK_COLLECT_JS = r'''(function(){
- try{
-  try{window.scrollTo(0,document.body.scrollHeight);}catch(e){}
-  var out=[],seen={};
-  document.querySelectorAll('a[href*="/video/"],a[href*="/photo/"]').forEach(function(x){
-    var h=(x.href||'').split('?')[0];
-    if(/\/@[\w.\-]+\/(video|photo)\/\d+/.test(h)&&!seen[h]){seen[h]=1;out.push(h);}
-  });
-  var body=(document.body.innerText||'');
-  var captcha=/verify to continue|captcha|security check|slide to complete|drag the|puzzle/i.test(body);
-  return JSON.stringify({status:(captcha?'captcha':'ok'),links:out,count:out.length});
- }catch(e){return JSON.stringify({status:'err',e:String(e)});}
+  var login=/log in to tiktok|sign up for tiktok|log in to follow/i.test(body);
+  return JSON.stringify({status:(captcha?'captcha':(out.length?'ok':'wait')),items:out,count:out.length,login:login});
+ }catch(e){return JSON.stringify({status:'err',e:String(e).slice(0,90)});}
 })();'''
 
 
 class TikTokHarvest:
-    """Loads real TikTok pages in the in-app browser and collects each post's
-    media links. on_done(items, cookie) when finished; on_error(msg) otherwise.
-    Handles a single video/photo link or a whole profile (links are collected
-    from the profile page, then each is opened to read its media)."""
-    PROFILE_CAP = 40          # most posts to take from a profile
-    COLLECT_TICKS = 12        # profile-scroll ticks before moving on
-    PER_PAGE = 14             # seconds to wait for one post page
-    SETTLE_LOAD = 2           # ticks to let a freshly-loaded page settle
+    """Loads real TikTok pages in the in-app browser and captures each post's
+    media from the live page (hooked network calls + the rehydration script),
+    scrolling a profile to pull in its posts. on_done(items, cookie) when done,
+    on_error(msg) otherwise. Works for a single video/photo link or a profile."""
+    CAP = 60                 # most posts to take overall
+    PER_TARGET = 45          # seconds to work one profile
+    VIDEO_SECS = 16          # seconds to work one single-video link
+    SETTLE_LOAD = 2          # ticks to let a freshly-loaded page settle
+    STABLE = 5               # ticks with no new posts => this target is done
 
     def __init__(self, links, on_done, on_error, on_status):
         self.on_done, self.on_error, self.on_status = on_done, on_error, on_status
         self.user = links[0][1] if links else "tiktok"
-        self.profiles = [l[2] for l in links if not tiktokext.is_video_url(l[2])]
-        self.videos = [l[2] for l in links if tiktokext.is_video_url(l[2])]
-        self.items, self.seen_ids, self.seen_links = [], set(), set(l[2] for l in links)
+        self.targets = [{"url": l[2], "user": (l[1] or "").lower(),
+                         "video": tiktokext.is_video_url(l[2]),
+                         "vid": tiktokext.video_id(l[2])} for l in links]
+        self.items, self.seen_ids = [], set()
+        self.ti = 0
         self.done = False
         self.assisting = False
         self._clock = None
-        self.phase = "collect" if self.profiles else "fetch"
-        self.pi = self.vi = 0
-        self.scrolls = self.last_links = self.settle = 0
-        self.page_t0 = 0
-        self.loaded = False
+        self.settle = self.stable = 0
+        self.t0 = 0
         self.last_detail = ""
 
     def start(self):
         if platform != "android":
             self.on_error("TikTok-through-the-browser needs the Android app.")
             return
-        first = self.profiles[0] if self.profiles else self.videos[0]
-        tk_open(first, self._cancel)
-        self.page_t0 = time.time()
+        tk_open(self.targets[0]["url"], self._cancel)
+        self.t0 = time.time()
         self._clock = Clock.schedule_interval(self._tick, 1.0)
 
     def _bar(self, short, status=None):
@@ -2368,103 +2342,67 @@ class TikTokHarvest:
         except Exception:
             return None
 
-    def _goto(self, url):
-        tk_navigate(url)
-        self.page_t0 = time.time()
-        self.loaded = False
-        self.settle = 0
+    def _next_target(self):
+        self.ti += 1
+        if self.ti < len(self.targets):
+            tk_navigate(self.targets[self.ti]["url"])
+            self.t0 = time.time()
+            self.settle = self.stable = 0
+            return
+        if self.items:
+            return self._finish_ok()
+        detail = self.last_detail or "no videos on the page"
+        self._finish_err(
+            f"TikTok returned no videos ({detail}). Make sure you're logged in to "
+            "TikTok in the app and on a VPN server that lets TikTok load, then try again.")
 
     def _tick(self, *a):
         if self.done:
             return
         obj = self._parse(tk_pop_result())
-        # give a freshly-loaded page a moment before trusting reads
         self.settle += 1
         if self.settle < self.SETTLE_LOAD:
             return
-        if self.phase == "collect":
-            tk_eval(TK_COLLECT_JS)
-            total = len(self.profiles)
-            self._bar(f"reading profile… {len(self.videos)} found",
-                      f"Reading @{self.user}: {len(self.videos)} posts found…")
-            if isinstance(obj, dict):
-                if obj.get("status") == "captcha":
-                    self.assisting = True
-                    self._bar("solve the check shown ↑",
-                              "Solve the check on screen — I'll continue.")
-                    return
-                if obj.get("status") == "err":
-                    self.last_detail = "page error: %s" % (obj.get("e") or "")
-                elif obj.get("loginwall"):
-                    self.last_detail = "login wall"
-                for h in obj.get("links") or []:
-                    if h not in self.seen_links and len(self.videos) < self.PROFILE_CAP:
-                        self.seen_links.add(h)
-                        self.videos.append(h)
-                self.scrolls += 1
-                grew = len(self.videos) > self.last_links
-                self.last_links = len(self.videos)
-                self.settle = self.SETTLE_LOAD          # keep scrolling same page
-                done_profile = (self.scrolls >= self.COLLECT_TICKS
-                                or len(self.videos) >= self.PROFILE_CAP
-                                or (not grew and self.scrolls > 3))
-                if done_profile:
-                    self.pi += 1
-                    self.scrolls = self.last_links = 0
-                    if self.pi < len(self.profiles):
-                        self._goto(self.profiles[self.pi])
-                    elif self.videos:
-                        self.phase = "fetch"
-                        self._goto(self.videos[0])
-                    else:
-                        return self._finish_err(
-                            "Couldn't read this profile (" + (self.last_detail
-                            or "no video links on the page") + "). Log in to TikTok "
-                            "in the app, or paste a single video link instead.")
-            return
-        # ---- fetch phase: one post page at a time ----
-        tk_eval(TK_EXTRACT_JS)
-        n = len(self.videos)
-        advance = False
+        tk_eval(TK_CAPTURE_JS)
+        tgt = self.targets[self.ti]
         st = obj.get("status") if isinstance(obj, dict) else "…"
-        self._bar(f"post {self.vi + 1}/{n} · {st} · {len(self.items)} got",
-                  f"Fetching post {self.vi + 1} of {n}… ({st})")
+        before = len(self.items)
         if isinstance(obj, dict):
-            # remember the most informative state for the final message
-            if st == "bot":
-                self.last_detail = ("TikTok served a bot page"
-                                    + (", and it wants a login" if obj.get("login") else "")
-                                    + " (had: %s)" % ",".join(obj.get("scopes") or []))
-            elif st in ("gone", "nomedia", "err", "loading"):
-                self.last_detail = f"{st}" + (": %s" % obj.get("e") if obj.get("e") else "") \
-                                   + (" · login wall" if obj.get("login") else "")
-            if st == "ok":
-                for it in obj.get("items") or []:
-                    if it.get("id") not in self.seen_ids:
-                        self.seen_ids.add(it.get("id"))
-                        self.items.append(it)
-                advance = True
-            elif st in ("bot", "gone", "nomedia", "err"):
-                advance = True            # this one won't come; skip it
-            elif st == "captcha":
+            if st == "captcha":
                 self.assisting = True
                 self._bar("solve the check shown ↑",
                           "Solve the check on screen — I'll continue.")
                 return
-        if not advance and time.time() - self.page_t0 > self.PER_PAGE:
-            advance = True                # page never yielded data; move on
-        if advance:
-            self.vi += 1
-            if self.vi < len(self.videos):
-                self._goto(self.videos[self.vi])
-            elif self.items:
-                return self._finish_ok()
-            else:
-                detail = self.last_detail or "no data on the page"
-                return self._finish_err(
-                    f"TikTok returned no video ({detail}). "
-                    "Make sure you're logged in to TikTok in the app "
-                    "(TikTok account → Log in), then try again.")
+            if st == "err":
+                self.last_detail = "page error: %s" % (obj.get("e") or "")
+            elif obj.get("login"):
+                self.last_detail = "TikTok wants a login"
+            for it in obj.get("items") or []:
+                if it.get("id") in self.seen_ids:
+                    continue
+                author = (it.get("author") or "").lower()
+                if tgt["video"]:
+                    belongs = (it.get("aid") == tgt["vid"]) or (author == tgt["user"])
+                else:
+                    belongs = (author == tgt["user"])
+                if not belongs:
+                    continue
+                if len(self.items) >= self.CAP:
+                    break
+                self.seen_ids.add(it.get("id"))
+                self.items.append(it)
+        got = len(self.items) - before
+        self.stable = 0 if got > 0 else self.stable + 1
+        self._bar(f"@{tgt['user']} · {st} · {len(self.items)} got",
+                  f"Reading @{tgt['user']}: {len(self.items)} found… ({st})")
+        limit = self.VIDEO_SECS if tgt["video"] else self.PER_TARGET
+        target_done = (time.time() - self.t0 > limit
+                       or len(self.items) >= self.CAP
+                       or (tgt["video"] and got > 0)
+                       or (not tgt["video"] and len(self.items) > 0
+                           and self.stable >= self.STABLE))
+        if target_done:
+            self._next_target()
 
 
 class BusyPopup(ModalView):
