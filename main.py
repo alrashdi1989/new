@@ -41,7 +41,6 @@ from kivy.uix.togglebutton import ToggleButton
 from kivy.utils import platform
 
 import engine
-import tiktokext
 from links import (RESERVED, FB_RESERVED, parse_username, IG_RESERVED, IMAGE_EXT, VIDEO_EXT, SITE_NAMES, FOLDERS, WEB_FORMAT_HINT,
                    is_ig_profile, resolve_link, parse_links, build_args, output_dir,
                    pretty_path)
@@ -380,12 +379,6 @@ def request_notifications():
 
 # ---------- Android WebView login helpers ----------
 WEBVIEW_UA = [""]   # browser identity used for in-app logins
-# For the TikTok harvester: a DESKTOP browser identity. TikTok's mobile web
-# tries to deep-link into the TikTok app (snssdk1233://…), which a WebView can't
-# open (ERR_UNKNOWN_URL_SCHEME); the desktop site has no app to jump to, so it
-# loads the video inline with the same embedded JSON.
-TK_DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
 
 def login_ua():
@@ -548,114 +541,6 @@ if platform == "android":
         except Exception:
             pass
 
-    # ---------- TikTok-through-the-in-app-browser harvester ----------
-    # A WebView that loads real TikTok pages (which a scraper can't, because
-    # TikTok serves it a bot page) and hands their embedded JSON back, so the
-    # app can pull the video from TikTok's CDN. See tiktokext.py.
-    _tk_box = None
-    _tk_wv = None
-    _tk_cb = None
-    _tk_btn = None
-    _tk_click = None
-    _tk_result = [None]
-
-    class _TkResult(PythonJavaClass):
-        __javainterfaces__ = ["android/webkit/ValueCallback"]
-        __javacontext__ = "app"
-
-        @java_method("(Ljava/lang/Object;)V")
-        def onReceiveValue(self, value):
-            try:
-                _tk_result[0] = (None if value is None
-                                 else cast("java.lang.String", value).toString())
-            except Exception:
-                _tk_result[0] = None
-
-    @run_on_ui_thread
-    def tk_open(url, on_cancel):
-        global _tk_box, _tk_wv, _tk_cb, _tk_btn, _tk_click
-        if _tk_box is not None:
-            return
-        _tk_result[0] = None
-        wv = _make_webview(url)
-        try:                           # desktop identity -> no app deep-link
-            wv.getSettings().setUserAgentString(TK_DESKTOP_UA)
-        except Exception:
-            pass
-        box = _LinearLayout(_activity)
-        box.setOrientation(_LinearLayout.VERTICAL)
-        box.setBackgroundColor(_Color.WHITE)
-        btn = _AButton(_activity)
-        btn.setText(_jtext("Cancel  ·  starting…"))
-        _tk_click = _ClickListener(on_cancel)
-        btn.setOnClickListener(_tk_click)
-        box.addView(btn, _LLParams(-1, -2))
-        lp = _LLParams(-1, 0)
-        lp.weight = 1.0
-        box.addView(wv, lp)
-        _activity.addContentView(box, _VGParams(-1, -1))
-        wv.loadUrl(url)
-        _tk_box, _tk_wv, _tk_cb, _tk_btn = box, wv, _TkResult(), btn
-
-    @run_on_ui_thread
-    def tk_set_bar(text):
-        if _tk_btn is None:
-            return
-        try:
-            _tk_btn.setText(_jtext("Cancel  ·  " + text))
-        except Exception:
-            pass
-
-    @run_on_ui_thread
-    def tk_navigate(url):
-        if _tk_wv is None:
-            return
-        _tk_result[0] = None
-        try:
-            _tk_wv.loadUrl(url)
-        except Exception:
-            pass
-
-    @run_on_ui_thread
-    def tk_eval(script):
-        if _tk_wv is None:
-            return
-        try:
-            _tk_wv.evaluateJavascript(script, _tk_cb)
-        except Exception:
-            pass
-
-    @run_on_ui_thread
-    def tk_close():
-        global _tk_box, _tk_wv
-        if _tk_box is None:
-            return
-        box, wv = _tk_box, _tk_wv
-        _tk_box = _tk_wv = None
-        try:
-            parent = box.getParent()
-            if parent is not None:
-                cast("android.view.ViewGroup", parent).removeView(box)
-        except Exception:
-            pass
-        try:
-            wv.stopLoading()
-            wv.destroy()
-        except Exception:
-            pass
-
-    def tk_pop_result():
-        v = _tk_result[0]
-        _tk_result[0] = None
-        return v
-
-    def tk_cookies():
-        try:
-            cm = _CookieManager.getInstance()
-            return (cm.getCookie("https://www.tiktok.com") or "")
-        except Exception:
-            return ""
-
 else:
     def webview_open(url, on_done, on_error):
         pass
@@ -668,27 +553,6 @@ else:
 
     def webview_clear(site):
         pass
-
-    def tk_open(url, on_cancel):
-        pass
-
-    def tk_set_bar(text):
-        pass
-
-    def tk_navigate(url):
-        pass
-
-    def tk_eval(script):
-        pass
-
-    def tk_close():
-        pass
-
-    def tk_pop_result():
-        return None
-
-    def tk_cookies():
-        return ""
 
 
 class LineWriter(io.TextIOBase):
@@ -2226,183 +2090,6 @@ class ConfirmPopup(ModalView):
         self.dismiss()
         if self._on_ok:
             self._on_ok()
-
-
-TIKTOK_HOME = "https://www.tiktok.com/"
-
-# Injected repeatedly into the loaded TikTok page. Logged-in TikTok is a live
-# app: the video data isn't in the static HTML, it comes over the network as the
-# page runs. So we hook fetch/XHR, collect every post object TikTok loads (plus
-# anything in the static rehydration script), scroll to pull in more, and return
-# the media we've gathered so far.
-TK_CAPTURE_JS = r'''(function(){
- try{
-  if(!window.__mdHook){
-    window.__mdHook=1; window.__mdItems={};
-    window.__mdGrab=function(o,d){
-      if(!o||typeof o!=='object'||d>7)return;
-      try{ if(o.id&&o.author&&(o.video||o.imagePost)){ window.__mdItems[String(o.id)]=o; } }catch(e){}
-      for(var k in o){ try{var v=o[k]; if(v&&typeof v==='object') window.__mdGrab(v,d+1);}catch(e){} }
-    };
-    try{ var of=window.fetch; if(of){ window.fetch=function(){ var p=of.apply(this,arguments);
-      try{ p.then(function(r){ try{ r.clone().json().then(function(j){window.__mdGrab(j,0);},function(){}); }catch(e){} },function(){}); }catch(e){} return p; }; } }catch(e){}
-    try{ var os=XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send=function(){
-      try{ this.addEventListener('load',function(){ try{window.__mdGrab(JSON.parse(this.responseText),0);}catch(e){} }); }catch(e){}
-      return os.apply(this,arguments); }; }catch(e){}
-  }
-  try{ var el=document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')||document.getElementById('SIGI_STATE');
-       if(el&&el.textContent&&el.textContent.length>40){ window.__mdGrab(JSON.parse(el.textContent),0); } }catch(e){}
-  try{ document.querySelectorAll('video').forEach(function(v){v.muted=true;}); }catch(e){}
-  try{ window.scrollBy(0, Math.max(800, window.innerHeight)); }catch(e){}
-  function best(v){ if(v.downloadAddr)return v.downloadAddr; if(v.playAddr)return v.playAddr;
-    var br=v.bitrateInfo||[]; for(var i=0;i<br.length;i++){var ul=((br[i].PlayAddr||{}).UrlList)||[];if(ul.length)return ul[ul.length-1];} return null; }
-  var out=[]; var items=window.__mdItems||{};
-  for(var id in items){ var it=items[id]; var author=((it.author||{}).uniqueId)||'';
-    var ip=it.imagePost||{};
-    if(ip.images&&ip.images.length){ for(var ix=0;ix<ip.images.length;ix++){ var u=((ip.images[ix].imageURL||{}).urlList)||[]; if(u.length) out.push({url:u[0],id:'tiktok_'+id+'_'+ix,kind:'image',author:author,aid:id}); } }
-    else { var v=it.video||{}; var u=best(v); if(u) out.push({url:u,id:'tiktok_'+id,kind:'video',author:author,aid:id}); }
-  }
-  var body=(document.body.innerText||'');
-  var captcha=/verify to continue|captcha|security check|slide to complete|drag the|puzzle/i.test(body);
-  var login=/log in to tiktok|sign up for tiktok|log in to follow/i.test(body);
-  return JSON.stringify({status:(captcha?'captcha':(out.length?'ok':'wait')),items:out,count:out.length,login:login});
- }catch(e){return JSON.stringify({status:'err',e:String(e).slice(0,90)});}
-})();'''
-
-
-class TikTokHarvest:
-    """Loads real TikTok pages in the in-app browser and captures each post's
-    media from the live page (hooked network calls + the rehydration script),
-    scrolling a profile to pull in its posts. on_done(items, cookie) when done,
-    on_error(msg) otherwise. Works for a single video/photo link or a profile."""
-    CAP = 60                 # most posts to take overall
-    PER_TARGET = 45          # seconds to work one profile
-    VIDEO_SECS = 16          # seconds to work one single-video link
-    SETTLE_LOAD = 2          # ticks to let a freshly-loaded page settle
-    STABLE = 5               # ticks with no new posts => this target is done
-
-    def __init__(self, links, on_done, on_error, on_status):
-        self.on_done, self.on_error, self.on_status = on_done, on_error, on_status
-        self.user = links[0][1] if links else "tiktok"
-        self.targets = [{"url": l[2], "user": (l[1] or "").lower(),
-                         "video": tiktokext.is_video_url(l[2]),
-                         "vid": tiktokext.video_id(l[2])} for l in links]
-        self.items, self.seen_ids = [], set()
-        self.ti = 0
-        self.done = False
-        self.assisting = False
-        self._clock = None
-        self.settle = self.stable = 0
-        self.t0 = 0
-        self.last_detail = ""
-
-    def start(self):
-        if platform != "android":
-            self.on_error("TikTok-through-the-browser needs the Android app.")
-            return
-        tk_open(self.targets[0]["url"], self._cancel)
-        self.t0 = time.time()
-        self._clock = Clock.schedule_interval(self._tick, 1.0)
-
-    def _bar(self, short, status=None):
-        tk_set_bar(short)
-        self.on_status(status or short)
-
-    def _stop(self):
-        self.done = True
-        if self._clock:
-            self._clock.cancel()
-            self._clock = None
-        tk_close()
-
-    def _finish_ok(self):
-        if self.done:
-            return
-        cookie = tk_cookies()
-        self._stop()
-        self.on_done(list(self.items), cookie)
-
-    def _finish_err(self, msg):
-        if self.done:
-            return
-        self._stop()
-        self.on_error(msg)
-
-    def _cancel(self, *a):
-        Clock.schedule_once(lambda *_: self._finish_err("cancelled"), 0)
-
-    def _parse(self, raw):
-        if not raw or raw == "null":
-            return None
-        try:
-            o = json.loads(raw)
-            if isinstance(o, str):
-                o = json.loads(o)
-            return o if isinstance(o, dict) else None
-        except Exception:
-            return None
-
-    def _next_target(self):
-        self.ti += 1
-        if self.ti < len(self.targets):
-            tk_navigate(self.targets[self.ti]["url"])
-            self.t0 = time.time()
-            self.settle = self.stable = 0
-            return
-        if self.items:
-            return self._finish_ok()
-        detail = self.last_detail or "no videos on the page"
-        self._finish_err(
-            f"TikTok returned no videos ({detail}). Make sure you're logged in to "
-            "TikTok in the app and on a VPN server that lets TikTok load, then try again.")
-
-    def _tick(self, *a):
-        if self.done:
-            return
-        obj = self._parse(tk_pop_result())
-        self.settle += 1
-        if self.settle < self.SETTLE_LOAD:
-            return
-        tk_eval(TK_CAPTURE_JS)
-        tgt = self.targets[self.ti]
-        st = obj.get("status") if isinstance(obj, dict) else "…"
-        before = len(self.items)
-        if isinstance(obj, dict):
-            if st == "captcha":
-                self.assisting = True
-                self._bar("solve the check shown ↑",
-                          "Solve the check on screen — I'll continue.")
-                return
-            if st == "err":
-                self.last_detail = "page error: %s" % (obj.get("e") or "")
-            elif obj.get("login"):
-                self.last_detail = "TikTok wants a login"
-            for it in obj.get("items") or []:
-                if it.get("id") in self.seen_ids:
-                    continue
-                author = (it.get("author") or "").lower()
-                if tgt["video"]:
-                    belongs = (it.get("aid") == tgt["vid"]) or (author == tgt["user"])
-                else:
-                    belongs = (author == tgt["user"])
-                if not belongs:
-                    continue
-                if len(self.items) >= self.CAP:
-                    break
-                self.seen_ids.add(it.get("id"))
-                self.items.append(it)
-        got = len(self.items) - before
-        self.stable = 0 if got > 0 else self.stable + 1
-        self._bar(f"@{tgt['user']} · {st} · {len(self.items)} got",
-                  f"Reading @{tgt['user']}: {len(self.items)} found… ({st})")
-        limit = self.VIDEO_SECS if tgt["video"] else self.PER_TARGET
-        target_done = (time.time() - self.t0 > limit
-                       or len(self.items) >= self.CAP
-                       or (tgt["video"] and got > 0)
-                       or (not tgt["video"] and len(self.items) > 0
-                           and self.stable >= self.STABLE))
-        if target_done:
-            self._next_target()
 
 
 class BusyPopup(ModalView):
@@ -4305,81 +3992,6 @@ class Root(FloatLayout):
     def lanes(self):
         return getattr(self, "_lanes", None) or [self.status_dir]
 
-    # ---- TikTok through the in-app browser ----
-    def _start_tiktok_wv(self, links, bad):
-        if not (self.images.active or self.videos.active):
-            self.set_status("Pick Photos and/or Videos.")
-            self.set_state(ERR)
-            return
-        if not self.ensure_access():
-            self.set_status("Allow file access, then tap Download again.")
-            return
-        self._tk_all_links, self._tk_bad = links, bad
-        self._tk_other = [l for l in links if l[0] != "tiktok"]
-        tk_links = [l for l in links if l[0] == "tiktok"]
-        self._tk_harvesting = True
-        self.busy = True
-        self.set_state(BUSY)
-        self.log.text = ""
-
-        def on_status(msg):
-            self.set_status(msg)
-
-        def on_done(items, cookie):
-            items = [it for it in items
-                     if (it["kind"] == "video" and self.videos.active)
-                     or (it["kind"] == "image" and self.images.active)]
-            self._tiktok_finished(items, cookie)
-
-        def on_err(msg):
-            self._tk_harvesting = False
-            if msg == "cancelled":
-                self.busy = False
-                self.set_state(IDLE)
-                self.set_status("Cancelled.")
-                return
-            if not self._tk_other:
-                self.busy = False
-                self.set_state(ERR)
-                self.set_status(msg)
-                return
-            self.write(f"TikTok: {msg}")
-            self._tiktok_finished([], "")
-
-        self._tk_harvester = TikTokHarvest(tk_links, on_done, on_err, on_status)
-        self._tk_harvester.start()
-
-    def _tiktok_finished(self, items, cookie):
-        self._tk_harvesting = False
-        links, bad = self._tk_all_links, self._tk_bad
-        jobs = []
-        if self._tk_other:
-            other_jobs, problem = self.build_jobs(self._tk_other)
-            if problem:
-                self.busy = False
-                self.set_state(ERR)
-                self.set_status(problem)
-                return
-            jobs += other_jobs
-        if items:
-            user = next((l[1] for l in links if l[0] == "tiktok"), "tiktok")
-            out = output_dir(self.save_dir, "tiktok", user)
-            data_dir = App.get_running_app().user_data_dir
-            ua = TK_DESKTOP_UA        # match the WebView that captured the links
-            jobs.append({"args": [], "out": out, "out_label": pretty_path(out),
-                         "site": "tiktok", "user": user,
-                         "status_dir": self.status_dir,
-                         "tiktok_wv": {"items": items, "data_dir": data_dir,
-                                       "user": user, "ua": ua, "cookie": cookie}})
-        if not jobs:
-            self.busy = False
-            self.set_state(ERR)
-            self.set_status("No TikTok media found. Log in to TikTok in the app "
-                            "(TikTok account → Log in) and try again.")
-            return
-        self.busy = False
-        self._launch(jobs, links, bad)
-
     def build_jobs(self, links):
         """Turn links into download jobs with the current options.
         Returns (jobs, problem) — problem is a message for the user, or None."""
@@ -4432,22 +4044,12 @@ class Root(FloatLayout):
         return jobs, None
 
     def start(self, text=None):
-        if getattr(self, "_tk_harvesting", False):
-            h = getattr(self, "_tk_harvester", None)
-            if h:
-                h._cancel()
-            return
         if self.busy:
             for d in self.lanes:
                 engine.request_cancel(d)
             self.set_status("Stopping…")
             return
         links, bad = parse_links(self.url.text if text is None else text)
-        if platform == "android" and any(l[0] == "tiktok" for l in links):
-            # TikTok blocks the behind-the-scenes downloader; fetch its pages
-            # through the in-app browser instead.
-            self._start_tiktok_wv(links, bad)
-            return
         jobs, problem = self.build_jobs(links)
         if problem:
             self.set_status(problem)
