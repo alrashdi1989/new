@@ -1,5 +1,5 @@
 name: ttprobe
-on: {push: {paths: ['ttprobe.py','.github/workflows/ttprobe.yml']}, workflow_dispatch: {}}
+on: {push: {paths: ['ttprobe.py','cap.js','.github/workflows/ttprobe.yml']}, workflow_dispatch: {}}
 jobs:
   probe:
     runs-on: ubuntu-latest
