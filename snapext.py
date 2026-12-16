@@ -32,6 +32,29 @@ _NEXT = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S)
 
 
+# Snapchat now serves its public profile pages only to browser-like requests;
+# the engine's default fingerprint gets a blanket 403 on the profile fetch.
+# Send a desktop-Chrome header set (matching a real browser navigation) so the
+# page HTML comes back and the parsers below have something to read.
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+_PROFILE_HEADERS = {
+    "User-Agent": _UA,
+    "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+               "image/avif,image/webp,image/apng,*/*;q=0.8"),
+    "Accept-Language": "en-US,en;q=0.9",
+    "sec-ch-ua": '"Chromium";v="128", "Not;A=Brand";v="24", "Google Chrome";v="128"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
+    "Referer": "https://www.snapchat.com/",
+}
+
+
 def _next_data(html):
     """Return the parsed __NEXT_DATA__ JSON, or None."""
     m = _NEXT.search(html)
@@ -230,7 +253,7 @@ class SnapchatFullExtractor(SnapchatExtractor):
 
     def items(self):
         user = self.groups[0]
-        html = self.request(f"{self.root}/@{user}").text
+        html = self.request(f"{self.root}/@{user}", headers=_PROFILE_HEADERS).text
         groups = parse_profile(html)
 
         wanted = self.config("sections")
