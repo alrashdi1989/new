@@ -28,6 +28,22 @@ from gallery_dl import extractor
 from gallery_dl.extractor.common import Message
 from gallery_dl.extractor.snapchat import SnapchatExtractor
 
+# Snapchat now returns 403 to a bare request to www.snapchat.com/@user; it wants
+# a full browser header set (a User-Agent alone is not enough — the Sec-Fetch-*
+# and Accept headers are what it checks). With these it serves the page as normal.
+SNAP_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+               "image/avif,image/webp,*/*;q=0.8"),
+    "Accept-Language": "en-US,en;q=0.9",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+}
+
 _NEXT = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S)
 
@@ -230,6 +246,7 @@ class SnapchatFullExtractor(SnapchatExtractor):
 
     def items(self):
         user = self.groups[0]
+        self.session.headers.update(SNAP_HEADERS)   # else Snapchat 403s the page
         html = self.request(f"{self.root}/@{user}").text
         groups = parse_profile(html)
 
