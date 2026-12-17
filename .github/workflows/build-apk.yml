@@ -65,6 +65,12 @@ jobs:
           mkdir -p ~/.android
           cp debug.keystore ~/.android/debug.keystore
 
+      - name: Sync the in-app version label to buildozer.spec
+        run: |
+          V=$(grep -m1 '^version' buildozer.spec | sed 's/.*= *//')
+          sed -i "s/^APP_VERSION = .*/APP_VERSION = \"$V\"/" main.py
+          grep -n '^APP_VERSION' main.py
+
       - name: Build debug APK
         run: yes | buildozer -v android debug
 
