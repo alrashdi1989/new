@@ -235,6 +235,8 @@ def build_args(site, url, out_dir, auth_token, images, videos, retweets, site_co
             sec = [n for k, n in (("stories", "Story"), ("highlights", "Highlights"),
                                   ("spotlight", "Spotlight")) if k in content]
             args += ["-o", "sections=" + (",".join(sec) or "none")]
+        if site_cookies:  # a Snapchat login, sent only to Snapchat
+            args += ["-o", "cookies=" + json.dumps(site_cookies)]
     elif site == "facebook":
         if site_cookies:  # the Facebook login is only ever sent to Facebook
             args += ["-o", "cookies=" + json.dumps(site_cookies)]

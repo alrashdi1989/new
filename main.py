@@ -45,7 +45,7 @@ from links import (RESERVED, FB_RESERVED, parse_username, IG_RESERVED, IMAGE_EXT
                    is_ig_profile, resolve_link, parse_links, build_args, output_dir,
                    pretty_path)
 
-APP_VERSION = "7.34"
+APP_VERSION = "7.35"
 
 
 
@@ -509,6 +509,8 @@ if platform == "android":
         "instagram": ("https://www.instagram.com", "https://instagram.com", "https://i.instagram.com"),
         "facebook": ("https://www.facebook.com", "https://m.facebook.com", "https://facebook.com"),
         "threads": ("https://www.threads.com", "https://threads.com", "https://www.threads.net"),
+        "snapchat": ("https://www.snapchat.com", "https://snapchat.com",
+                     "https://accounts.snapchat.com", "https://story.snapchat.com"),
     }
 
     def webview_cookies(site):
@@ -1731,6 +1733,24 @@ KV = """
                                     size_hint_x: None
                                     width: dp(100)
                                     on_release: root.login("threads")
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(50)
+                                spacing: dp(8)
+                                SiteBadge:
+                                    text: "SC"
+                                    badge: 0.99, 0.93, 0.15, 1
+                                    ink: 0, 0, 0, 1
+                                GlassInput:
+                                    id: sc_state
+                                    readonly: True
+                                    hint_text: "Logged out"
+                                GhostButton:
+                                    id: sc_btn
+                                    text: "Log in"
+                                    size_hint_x: None
+                                    width: dp(100)
+                                    on_release: root.login("snapchat")
                             Caption:
                                 text: "SAVE TO"
                             BoxLayout:
@@ -2364,7 +2384,8 @@ IDLE, BUSY, OK, ERR = (1, 1, 1, .4), (.40, .85, 1, 1), (.30, .86, .64, 1), (.98,
 
 
 ROW_IDS = {"tiktok": ("tt_state", "tt_btn"), "instagram": ("ig_state", "ig_btn"),
-           "facebook": ("fb_state", "fb_btn"), "threads": ("th_state", "th_btn")}
+           "facebook": ("fb_state", "fb_btn"), "threads": ("th_state", "th_btn"),
+           "snapchat": ("sc_state", "sc_btn")}
 
 
 class ButtonBehaviorBox(ButtonBehavior, BoxLayout):
@@ -3490,6 +3511,7 @@ class Root(FloatLayout):
         "instagram": ("https://www.instagram.com/accounts/login/", "sessionid", "Instagram"),
         "facebook": ("https://m.facebook.com/login/", "c_user", "Facebook"),
         "threads": ("https://www.threads.com/login/", "sessionid", "Threads"),
+        "snapchat": ("https://accounts.snapchat.com/accounts/login", "sc-a-session", "Snapchat"),
     }
 
     def login(self, site="x"):
@@ -3545,7 +3567,16 @@ class Root(FloatLayout):
                 while _close_error:
                     self.write("Close issue: " + _close_error.pop(0))
             Clock.schedule_once(_report, 1.5)
-        if not jar.get(key):
+        # Snapchat's logged-in cookie name isn't stable, so accept the login once
+        # the user has a session beyond the anonymous baseline (they tap Done).
+        if site == "snapchat":
+            logged_in = bool(set(jar) - {"sc-wcid", "sc-config-cache-key"})
+            if not logged_in:
+                self.set_status("Snapchat login not detected. Log in fully, then tap Done.")
+                self.set_state(ERR)
+                self.write(f"Cookies seen: {', '.join(jar) or 'none'}")
+                return
+        elif not jar.get(key):
             self.set_status(f"{name} login not detected. Try again.")
             self.set_state(ERR)
             self.write(f"No {key} found. Cookies seen: {', '.join(jar) or 'none'}")
