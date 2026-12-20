@@ -101,6 +101,27 @@ jobs:
           name: x-media-downloader-apk
           path: out/MediaDownloader.apk
 
+      - name: Publish TikTok test APK as a prerelease (install directly on phone)
+        if: github.ref == 'refs/heads/tiktok-curl-cffi-test'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tiktok-test
+          name: TikTok test build (curl_cffi impersonation on Android)
+          files: out/MediaDownloader.apk
+          make_latest: false
+          prerelease: true
+          body: |
+            Experimental side-by-side test build.
+
+            Installs as **"Media Downloader (TikTok test)"** (package
+            xmediadownloadertt) ALONGSIDE your normal app — it will not replace or
+            touch your working Media Downloader.
+
+            Purpose: test whether TikTok downloads work again via the official
+            prebuilt curl_cffi 0.17.1 Android impersonation wheel (Python 3.14
+            build). Playback-only extras (av/ffpyplayer) are omitted from this
+            test build. Not for general use.
+
       - name: Read app version
         id: ver
         run: echo "v=$(grep -m1 '^version' buildozer.spec | sed 's/.*= *//')" >> "$GITHUB_OUTPUT"
