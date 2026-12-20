@@ -15,7 +15,8 @@ self-contained:
   * curl_cffi.libs/libc++_shared-d523468d.so — the only external runtime lib,
     found via RUNPATH "$ORIGIN/../curl_cffi.libs" (Android linker honours
     DT_RUNPATH with $ORIGIN from API 24+, and our minapi is 24).
-  * _wrapper NEEDs libpython3.13.so, so the target Python MUST be 3.13.
+  * _wrapper NEEDs libpython3.14.so, so the target Python MUST be 3.14 (this is
+    p4a v2026.05.09's default hostpython/python version).
 
 So this recipe does not build anything: it just downloads that exact wheel and
 unpacks its contents into the target site-packages, preserving the
@@ -31,11 +32,11 @@ import urllib.request
 from pythonforandroid.recipe import Recipe
 from pythonforandroid.logger import info
 
-# Exact cp313 / android API 24 / arm64-v8a wheel from PyPI (curl_cffi 0.17.1).
+# Exact cp314 / android API 24 / arm64-v8a wheel from PyPI (curl_cffi 0.17.1).
 WHEEL_URL = (
-    "https://files.pythonhosted.org/packages/9e/c1/"
-    "2caa57ae8944daa2e1992e93d590dd1fc27086101725bd898ac29909ea46/"
-    "curl_cffi-0.17.1-cp313-cp313-android_24_arm64_v8a.whl"
+    "https://files.pythonhosted.org/packages/48/73/"
+    "1e468138f3780824a5c70a74f56fa3750d8f0a547a42555bf6d52f71dbc1/"
+    "curl_cffi-0.17.1-cp314-cp314-android_24_arm64_v8a.whl"
 )
 
 

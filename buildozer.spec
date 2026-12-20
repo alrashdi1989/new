@@ -9,12 +9,13 @@ version = 7.36
 # Explicit version code, always higher than the previous build, so updates
 # install cleanly (auto-derived codes get ambiguous once the minor is 2 digits).
 android.numeric_version = 1024736
-# TikTok test build: target Python 3.13 (the prebuilt curl_cffi Android wheel is
-# cp313 and its _wrapper.so NEEDs libpython3.13.so). curl_cffi comes from the
+# TikTok test build: target Python 3.14 (the prebuilt curl_cffi Android wheel is
+# cp314 and its _wrapper.so NEEDs libpython3.14.so; 3.14.2 is also p4a
+# v2026.05.09's default, so host and target match). curl_cffi comes from the
 # local ./recipes/curl_cffi prebuilt-wheel recipe; cffi provides _cffi_backend.
 # Playback-only libs (av, ffpyplayer_codecs) are dropped here to isolate the
 # TikTok/curl_cffi question and shrink the build.
-requirements = python3==3.13.1,kivy,android,pyjnius,sqlite3,openssl,requests,urllib3,certifi,charset-normalizer,idna,cffi,gallery-dl,yt-dlp,curl_cffi
+requirements = python3==3.14.2,hostpython3==3.14.2,kivy,android,pyjnius,sqlite3,openssl,requests,urllib3,certifi,charset-normalizer,idna,cffi,gallery-dl,yt-dlp,curl_cffi
 orientation = portrait
 services = Downloader:service.py:foreground,Downloader2:service.py:foreground,Downloader3:service.py:foreground,Autocheck:service.py:foreground,Float:floatie.py:foreground
 fullscreen = 0
