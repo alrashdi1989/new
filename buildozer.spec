@@ -15,7 +15,11 @@ android.numeric_version = 1024736
 # local ./recipes/curl_cffi prebuilt-wheel recipe; cffi provides _cffi_backend.
 # Playback-only libs (av, ffpyplayer_codecs) are dropped here to isolate the
 # TikTok/curl_cffi question and shrink the build.
-requirements = python3==3.14.2,hostpython3==3.14.2,kivy,android,pyjnius,sqlite3,openssl,requests,urllib3,certifi,charset-normalizer,idna,cffi,gallery-dl,yt-dlp,curl_cffi
+# charset-normalizer now ships compiled Android wheels, which p4a resolves but
+# then fails to install with the host pip ("not a supported wheel on this
+# platform"). Pin its pure-python py3-none-any wheel so the host pip can place
+# it into the target site-packages.
+requirements = python3==3.14.2,hostpython3==3.14.2,kivy,android,pyjnius,sqlite3,openssl,requests,urllib3,certifi,https://files.pythonhosted.org/packages/d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl,idna,cffi,gallery-dl,yt-dlp,curl_cffi
 orientation = portrait
 services = Downloader:service.py:foreground,Downloader2:service.py:foreground,Downloader3:service.py:foreground,Autocheck:service.py:foreground,Float:floatie.py:foreground
 fullscreen = 0
