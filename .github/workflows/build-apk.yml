@@ -72,7 +72,17 @@ jobs:
           grep -n '^APP_VERSION' main.py
 
       - name: Build debug APK
-        run: yes | buildozer -v android debug
+        run: |
+          # charset-normalizer >= 3.5.0 ships Android binary wheels. p4a resolves
+          # its pip requirements with "--only-binary=:all: --platform=android..."
+          # (so pip picks the Android wheel) but then installs them with the HOST
+          # pip, which rejects an Android wheel ("not a supported wheel on this
+          # platform"). p4a drops version pins from that resolver, so constrain it
+          # with PIP_CONSTRAINT: < 3.5.0 has no Android wheel, so the resolver takes
+          # the universal py3-none-any wheel, which installs anywhere.
+          echo 'charset-normalizer<3.5.0' > "$RUNNER_TEMP/p4a-constraints.txt"
+          export PIP_CONSTRAINT="$RUNNER_TEMP/p4a-constraints.txt"
+          yes | buildozer -v android debug
 
       - name: Sign with the app's permanent key (so updates install over the old version)
         run: |
