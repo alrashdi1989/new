@@ -1,24 +1,37 @@
-# Local copy of python-for-android's ffmpeg recipe (v2024.01.21) with extra
-# filters enabled for joining stories (pad, setsar, format, ...).
+# Local copy of python-for-android's ffmpeg recipe (v2026.05.09, ffmpeg 8.0.1)
+# with extra filters enabled for joining stories (pad, setsar, format, aformat,
+# fps, null, anull, buffer/buffersink, abuffer/abuffersink). The previous local
+# copy pinned ffmpeg n4.3.1, which is far too old for PyAV 13.1.0 (p4a's current
+# `av` recipe) — PyAV 13.x needs the ffmpeg 7.x/8.x API. This tracks p4a's 8.0.1
+# recipe (JNI/MediaCodec hw accel + Android-15 MediaCodec backport patch) and
+# only widens the --enable-filter list.
 from pythonforandroid.toolchain import Recipe, current_directory, shprint
 from os.path import exists, join, realpath
 import sh
+from multiprocessing import cpu_count
 
 
 class FFMpegRecipe(Recipe):
-    version = 'n4.3.1'
-    # Moved to github.com instead of ffmpeg.org to improve download speed
-    url = 'https://github.com/FFmpeg/FFmpeg/archive/{version}.zip'
-    depends = ['sdl2']  # Need this to build correct recipe order
-    opts_depends = ['openssl', 'ffpyplayer_codecs']
-    patches = ['patches/configure.patch']
+    version = '8.0.1'
+    url = 'https://www.ffmpeg.org/releases/ffmpeg-{version}.tar.xz'
+    depends = [('sdl2', 'sdl3')]  # Need this to build correct recipe order
+    opts_depends = ['openssl', 'ffpyplayer_codecs', 'av_codecs']
+    patches = ['patches/configure.patch', 'patches/backport-Android15-MediaCodec-fix.patch']
+    _libs = [
+        "libavcodec.so",
+        "libavfilter.so",
+        "libavutil.so",
+        "libswscale.so",
+        "libavdevice.so",
+        "libavformat.so",
+        "libswresample.so",
+        "libffmpegbin.so",
+    ]
+    built_libraries = dict.fromkeys(_libs, "./lib")
 
     def should_build(self, arch):
         build_dir = self.get_build_dir(arch.arch)
         return not exists(join(build_dir, 'lib', 'libavcodec.so'))
-
-    def prebuild_arch(self, arch):
-        self.apply_patches(arch)
 
     def get_recipe_env(self, arch):
         env = super().get_recipe_env(arch)
@@ -33,19 +46,27 @@ class FFMpegRecipe(Recipe):
             cflags = []
             ldflags = []
 
+            # enable hardware acceleration codecs
+            flags = [
+                '--enable-jni',
+                '--enable-mediacodec'
+            ]
+
             if 'openssl' in self.ctx.recipe_build_order:
                 flags += [
+                    '--enable-version3',
                     '--enable-openssl',
                     '--enable-nonfree',
                     '--enable-protocol=https,tls_openssl',
                 ]
                 build_dir = Recipe.get_recipe(
                     'openssl', self.ctx).get_build_dir(arch.arch)
-                cflags += ['-I' + build_dir + '/include/',
-                           '-DOPENSSL_API_COMPAT=0x10002000L']
-                ldflags += ['-L' + build_dir]
+                cflags += ['-I' + build_dir + '/include/']
+                ldflags += ['-L' + build_dir, '-lssl', '-lcrypto']
 
-            if 'ffpyplayer_codecs' in self.ctx.recipe_build_order:
+            codecs_opts = {"ffpyplayer_codecs", "av_codecs"}
+            if codecs_opts.intersection(self.ctx.recipe_build_order):
+
                 # Enable GPL
                 flags += ['--enable-gpl']
 
@@ -54,7 +75,9 @@ class FFMpegRecipe(Recipe):
                 build_dir = Recipe.get_recipe(
                     'libx264', self.ctx).get_build_dir(arch.arch)
                 cflags += ['-I' + build_dir + '/include/']
-                ldflags += ['-lx264', '-L' + build_dir + '/lib/']
+                # Newer versions of FFmpeg prioritize the dynamic library and ignore
+                # the static one, unless the static library path is explicitly set.
+                ldflags += [build_dir + '/lib/' + 'libx264.a']
 
                 # libshine
                 flags += ['--enable-libshine']
@@ -93,15 +116,17 @@ class FFMpegRecipe(Recipe):
                 '--disable-symver',
             ]
 
-            # disable binaries / doc
+            # disable doc
             flags += [
-                '--disable-programs',
                 '--disable-doc',
             ]
 
-            # other flags:
+            # other flags (filter list widened for story-joining: the base p4a
+            # recipe enables only aresample,resample,crop,adelay,volume,scale):
             flags += [
-                '--enable-filter=aresample,resample,crop,adelay,volume,scale,pad,setsar,format,aformat,fps,null,anull,buffer,buffersink,abuffer,abuffersink',
+                '--enable-filter=aresample,resample,crop,adelay,volume,scale,'
+                'pad,setsar,format,aformat,fps,null,anull,'
+                'buffer,buffersink,abuffer,abuffersink',
                 '--enable-protocol=file,http,hls,udp,tcp',
                 '--enable-small',
                 '--enable-hwaccels',
@@ -126,6 +151,7 @@ class FFMpegRecipe(Recipe):
                 '--cross-prefix={}-'.format(arch.target),
                 '--arch={}'.format(arch_flag),
                 '--strip={}'.format(self.ctx.ndk.llvm_strip),
+                '--nm={}'.format(self.ctx.ndk.llvm_nm),
                 '--sysroot={}'.format(self.ctx.ndk.sysroot),
                 '--enable-neon',
                 '--prefix={}'.format(realpath('.')),
@@ -133,6 +159,7 @@ class FFMpegRecipe(Recipe):
 
             if arch_flag == 'arm':
                 cflags += [
+                    '-Wno-error=incompatible-pointer-types',
                     '-mfpu=vfpv3-d16',
                     '-mfloat-abi=softfp',
                     '-fPIC',
@@ -143,11 +170,9 @@ class FFMpegRecipe(Recipe):
 
             configure = sh.Command('./configure')
             shprint(configure, *flags, _env=env)
-            shprint(sh.make, '-j4', _env=env)
+            shprint(sh.make, '-j', f"{cpu_count()}", _env=env)
             shprint(sh.make, 'install', _env=env)
-            # copy libs:
-            sh.cp('-a', sh.glob('./lib/lib*.so'),
-                  self.ctx.get_libs_dir(arch.arch))
+            shprint(sh.cp, "ffmpeg", "./lib/libffmpegbin.so")
 
 
 recipe = FFMpegRecipe()
