@@ -221,9 +221,13 @@ def build_args(site, url, out_dir, auth_token, images, videos, retweets, site_co
         # browser's TLS fingerprint. Impersonate Chrome (needs curl_cffi, below).
         args += ["-o", "impersonate=chrome"]
         if url.endswith("/posts"):
-            # List profile videos with yt-dlp first (kept up to date with TikTok's
-            # site changes); the engine falls back to its own method if that fails.
-            args += ["-o", "ytdl=true"]
+            # Use TikTok's item_list API to list the profile: that response also
+            # carries each post's media URLs, so the engine downloads straight
+            # from it (snapext._patch_tiktok_direct_extract) without re-fetching
+            # each video page -- which 403s without browser impersonation, and
+            # curl_cffi's impersonation won't load on Android. (yt-dlp listing
+            # would return bare URLs with no media data, forcing those blocked
+            # per-video fetches, so it's deliberately not used here.)
             if "stories" in content or "posts" not in content:
                 inc = [k for k in ("posts", "stories") if k in content]
                 args += ["-o", "include=" + (",".join(inc) or "none")]

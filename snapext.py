@@ -24,7 +24,7 @@ import json
 import re
 from datetime import datetime
 
-from gallery_dl import extractor
+from gallery_dl import extractor, text
 from gallery_dl.extractor.common import Message
 from gallery_dl.extractor.snapchat import SnapchatExtractor
 
@@ -343,11 +343,120 @@ def _patch_facebook_profile():
     facebook.FacebookExtractor._extract_profile_page = safe
 
 
+def _patch_tiktok_direct_extract():
+    """Download a TikTok profile from the data the listing already fetched.
+
+    gallery-dl lists a profile through TikTok's item_list API (which works on a
+    normal connection), and that response already contains every post's full
+    data (video URLs, images, music). But gallery-dl throws that data away and
+    then re-fetches each individual video's web page to extract it -- and that
+    per-video page is 403-blocked unless the request impersonates a browser
+    (curl_cffi), which won't load on Android. So listing worked but every new
+    download failed with 403.
+
+    This patch makes the profile extractor build each post straight from the
+    itemStruct the listing already holds, skipping the per-video page fetch (and
+    with it the impersonation requirement). Single-video links, which have no
+    pre-fetched data, fall back to gallery-dl's original fetch unchanged. The
+    extraction reuses gallery-dl's own _extract_video / filename / archive logic,
+    so filenames and dedup keys are identical to before -- already-downloaded
+    files are still skipped, not re-fetched.
+    """
+    from gallery_dl.extractor import tiktok
+
+    original_items = tiktok.TiktokExtractor.items
+
+    def _emit_post(self, post, tiktok_url):
+        """gallery-dl's own per-post emission, run on a ready itemStruct."""
+        post["user"] = \
+            (a := post.get("author")) and a["uniqueId"] or ""
+        post["date"] = self.parse_timestamp(post["createTime"])
+        post["post_type"] = "image" if "imagePost" in post else "video"
+        original_title = title = post["desc"]
+
+        yield Message.Directory, "", post
+
+        if "imagePost" in post:
+            if self.photo:
+                if not original_title:
+                    title = f"TikTok photo #{post['id']}"
+                for i, img in enumerate(post["imagePost"]["images"], 1):
+                    url = img["imageURL"]["urlList"][0]
+                    text.nameext_from_url(url, post)
+                    post.update({
+                        "type"   : "image",
+                        "image"  : img,
+                        "title"  : title,
+                        "num"    : i,
+                        "file_id": post["filename"].partition("~")[0],
+                        "width"  : img["imageWidth"],
+                        "height" : img["imageHeight"],
+                    })
+                    yield Message.Url, url, post
+            if self.audio and "music" in post and self.audio != "ytdl":
+                if url := self._extract_audio(post):
+                    yield Message.Url, url, post
+        elif "video" in post:
+            if self.video and self.video != "ytdl" and \
+                    (url := self._extract_video(post)):
+                yield Message.Url, url, post
+                post.pop("_fallback", None)
+            if self.cover:
+                for url in self._extract_covers(post, "video"):
+                    yield Message.Url, url, post
+                    if self.cover != "all":
+                        break
+            if self.subtitles:
+                for url in self._extract_subtitles(post, "video"):
+                    yield Message.Url, url, post
+                for k in ("subtitle_lang_id", "subtitle_lang_codename",
+                          "subtitle_format", "subtitle_version",
+                          "subtitle_source"):
+                    post.pop(k, None)
+
+    def items(self):
+        posts = self.posts()
+        # The API listing returns {url: itemStruct}; a bare list / {url: None}
+        # (single videos, yt-dlp listing) has nothing pre-fetched.
+        prefetched = {}
+        if isinstance(posts, dict):
+            prefetched = {self._sanitize_url(u): v
+                          for u, v in posts.items() if v}
+        if not prefetched:
+            yield from original_items(self)
+            return
+
+        for tiktok_url in posts:
+            try:
+                tiktok_url = self._sanitize_url(tiktok_url)
+                post = prefetched.get(tiktok_url)
+                if post is None:
+                    # a post the listing didn't carry -- fetch it the old way
+                    data = self._extract_rehydration_data(tiktok_url)
+                    if "webapp.video-detail" not in data:
+                        tiktok_url = self._sanitize_url(
+                            data["seo.abtest"]["canonical"])
+                        data = self._extract_rehydration_data(tiktok_url)
+                    video_detail = data["webapp.video-detail"]
+                    if not self._check_status_code(
+                            video_detail, tiktok_url, "post"):
+                        continue
+                    post = video_detail["itemInfo"]["itemStruct"]
+                yield from _emit_post(self, post, tiktok_url)
+            except Exception as exc:
+                self.log.traceback(exc)
+                self.log.error("%s: Failed to extract post (%s: %s)",
+                               tiktok_url, exc.__class__.__name__, exc)
+
+    tiktok.TiktokExtractor.items = items
+
+
 def register():
     global _registered
     if not _registered:
         extractor.add(SnapchatFullExtractor)
-        for patch in (_patch_tiktok_ytdl_fallback, _patch_facebook_profile):
+        for patch in (_patch_tiktok_ytdl_fallback, _patch_tiktok_direct_extract,
+                      _patch_facebook_profile):
             try:
                 patch()
             except Exception:
