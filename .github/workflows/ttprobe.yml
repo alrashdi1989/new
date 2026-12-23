@@ -1,0 +1,23 @@
+name: ttprobe
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ttprobe.py
+      - .github/workflows/ttprobe.yml
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -q gallery-dl yt-dlp curl_cffi
+      - name: Versions
+        run: python -c "import gallery_dl,sys; print('gallery-dl',gallery_dl.version.__version__)"
+      - name: Probe @tiktok
+        run: python ttprobe.py "https://www.tiktok.com/@tiktok/posts" || true
+      - name: Probe @allfaisal9
+        run: python ttprobe.py "https://www.tiktok.com/@allfaisal9/posts" || true
