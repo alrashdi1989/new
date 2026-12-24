@@ -375,6 +375,7 @@ def _patch_tiktok_direct_extract():
         original_title = title = post["desc"]
 
         yield Message.Directory, "", post
+        ytdl_media = False
 
         if "imagePost" in post:
             if self.photo:
@@ -393,12 +394,19 @@ def _patch_tiktok_direct_extract():
                         "height" : img["imageHeight"],
                     })
                     yield Message.Url, url, post
-            if self.audio and "music" in post and self.audio != "ytdl":
-                if url := self._extract_audio(post):
+            if self.audio and "music" in post:
+                if self.audio == "ytdl":
+                    ytdl_media = "audio"
+                elif url := self._extract_audio(post):
                     yield Message.Url, url, post
         elif "video" in post:
-            if self.video and self.video != "ytdl" and \
-                    (url := self._extract_video(post)):
+            # TikTok's video CDN 403s a direct download without browser
+            # impersonation (curl_cffi, which won't load on Android), so the
+            # video itself is handed to yt-dlp, which fetches it without
+            # impersonation. Photos download fine directly (above).
+            if self.video == "ytdl":
+                ytdl_media = "video"
+            elif self.video and (url := self._extract_video(post)):
                 yield Message.Url, url, post
                 post.pop("_fallback", None)
             if self.cover:
@@ -413,6 +421,23 @@ def _patch_tiktok_direct_extract():
                           "subtitle_format", "subtitle_version",
                           "subtitle_source"):
                     post.pop(k, None)
+
+        if ytdl_media:
+            # Same archive key as the direct path: {id}_0_ -> dedup unchanged.
+            if not original_title:
+                title = f"TikTok {ytdl_media} #{post['id']}"
+            post.update({
+                "type"     : ytdl_media,
+                "image"    : None,
+                "filename" : "",
+                "extension": "mp3" if ytdl_media == "audio" else "mp4",
+                "title"    : title,
+                "num"      : 0,
+                "file_id"  : "",
+                "width"    : 0,
+                "height"   : 0,
+            })
+            yield Message.Url, "ytdl:" + tiktok_url, post
 
     def items(self):
         posts = self.posts()

@@ -220,6 +220,12 @@ def build_args(site, url, out_dir, auth_token, images, videos, retweets, site_co
         # TikTok serves a blank "bot" page to requests that don't have a real
         # browser's TLS fingerprint. Impersonate Chrome (needs curl_cffi, below).
         args += ["-o", "impersonate=chrome"]
+        # TikTok's video CDN 403s a direct download unless the request
+        # impersonates a browser (curl_cffi, which won't load on Android), so
+        # hand the actual video download to yt-dlp, which fetches it without
+        # impersonation. Photos still download directly (their CDN doesn't block
+        # us). Same dedup key either way, so nothing re-downloads.
+        args += ["-o", "videos=ytdl"]
         if url.endswith("/posts"):
             # Use TikTok's item_list API to list the profile: that response also
             # carries each post's media URLs, so the engine downloads straight
