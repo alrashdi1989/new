@@ -334,8 +334,26 @@ def _patch_facebook_profile():
     def safe(self, url):
         user = original(self, url) or {}
         if not user.get("set_id"):
-            self.log.warning("%s (log in to Facebook in the app, or the photos "
-                             "aren't public)", FB_NO_PHOTOS)
+            try:
+                logged_in = self.cookies_check(("c_user",))
+            except Exception:
+                logged_in = False
+            if not logged_in:
+                # A personal Facebook profile only shows its photos to a
+                # logged-in request (unlike a public Page), so without the
+                # login there's nothing to read.
+                self.log.warning("%s — you're not logged into Facebook. Tap the "
+                                 "Facebook button in the app and log in, then try "
+                                 "again. (A reinstall clears the login.)",
+                                 FB_NO_PHOTOS)
+            else:
+                # Logged in but still no album: the profile has no downloadable
+                # photo set -- usually a creator who posts mostly Reels/videos,
+                # which Facebook doesn't allow listing in bulk.
+                self.log.warning("%s — you're logged in, but this profile has no "
+                                 "downloadable photo album (it likely posts mostly "
+                                 "Reels/videos, which can't be grabbed in bulk).",
+                                 FB_NO_PHOTOS)
             user = dict(user)
             user["set_id"] = ""
         return user
