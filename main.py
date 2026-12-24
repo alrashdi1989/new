@@ -3555,6 +3555,21 @@ class Root(FloatLayout):
             if jar.get(key) or self._login_done.is_set():
                 break
             time.sleep(1)
+        # Facebook authenticates with c_user AND xs. xs can be set a moment after
+        # c_user, and the loop above stops the instant c_user appears -- so wait a
+        # little and re-read, or we'd store a half-session that looks "Signed in"
+        # but can't actually read a profile's photos.
+        if site == "facebook" and jar.get(key) and not jar.get("xs"):
+            for _ in range(6):
+                time.sleep(1)
+                try:
+                    fresh = webview_cookies(site)
+                except Exception:
+                    continue
+                if fresh.get(key):
+                    jar = fresh
+                if jar.get("xs"):
+                    break
         if not jar.get(key):
             try:
                 jar = webview_cookies(site)

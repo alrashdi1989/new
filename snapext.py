@@ -335,17 +335,19 @@ def _patch_facebook_profile():
         user = original(self, url) or {}
         if not user.get("set_id"):
             try:
-                logged_in = self.cookies_check(("c_user",))
+                # A real Facebook session needs c_user AND xs. c_user alone (the
+                # app may show "Signed in") is not authenticated.
+                logged_in = self.cookies_check(("c_user", "xs"))
             except Exception:
                 logged_in = False
             if not logged_in:
                 # A personal Facebook profile only shows its photos to a
-                # logged-in request (unlike a public Page), so without the
+                # logged-in request (unlike a public Page), so without a complete
                 # login there's nothing to read.
-                self.log.warning("%s — you're not logged into Facebook. Tap the "
-                                 "Facebook button in the app and log in, then try "
-                                 "again. (A reinstall clears the login.)",
-                                 FB_NO_PHOTOS)
+                self.log.warning("%s — your Facebook login is missing or "
+                                 "incomplete. In the app, Sign out of Facebook and "
+                                 "log in again (fully), then try again. (A "
+                                 "reinstall clears the login.)", FB_NO_PHOTOS)
             else:
                 # Logged in but still no album: the profile has no downloadable
                 # photo set -- usually a creator who posts mostly Reels/videos,
