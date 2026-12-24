@@ -437,6 +437,25 @@ class Job:
                 self._last_notify = time.time()
                 self.notify(f"{self.prefix}@{self.spec['user']}: {self._progress_text()}")
         else:
+            low = line.lower()
+            # TikTok hands out several signed CDN URLs per video; some servers
+            # 403 and gallery-dl automatically retries the next URL (which
+            # usually works). That's normal, so collapse the noisy per-URL "403
+            # Forbidden" + "trying fallback URL" chatter into one short note and
+            # don't let a transient 403 become the job's reported error. A real
+            # failure still surfaces as a [download][error] or missing file.
+            if "trying fallback url" in low:
+                return
+            if "][warning]" in low and "403 forbidden" in low:
+                host = "a server"
+                if "http" in line:
+                    host = line[line.index("http"):].split("//", 1)[-1] \
+                        .split("/", 1)[0] or "a server"
+                if not getattr(self, "_said_retry", False):
+                    self._said_retry = True
+                    self.log(f"note: {host} refused a file — trying another "
+                             "server (normal, usually succeeds)")
+                return
             self.log(line)
             if "][error]" in line or "][warning]" in line:
                 self.last_error = line.split("] ", 1)[-1].strip()
@@ -447,7 +466,6 @@ class Job:
                     self.download_fails += 1
                 else:
                     self.hard_errors += 1
-            low = line.lower()
             if self.spec["site"] == "x" and (
                     "401" in low or "login" in low or "authenticat" in low):
                 self.log("→ Tap Log in to X first.")
@@ -551,7 +569,11 @@ class Job:
                 sys.stdout, sys.stderr, sys.argv = old
 
         if (result == "done" and self.spec["site"] == "tiktok" and self.count == 0
-                and not self.posts and "could not extract any" in self.last_error.lower()):
+                and not self.posts and "could not extract any" in self.last_error.lower()
+                and "stories" not in self.last_error.lower()):
+            # "could not extract any stories" is normal -- most profiles have no
+            # active (24h) stories, and their posts may all be downloaded
+            # already. Only a real *posts* listing failure is an error.
             result = "error"
         if (result == "done" and self.spec["site"] == "facebook" and self.count == 0
                 and "didn't show this profile's photos" in self.last_error):
