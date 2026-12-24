@@ -1,0 +1,20 @@
+name: ttprobe2
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ttprobe2.py
+      - .github/workflows/ttprobe2.yml
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q gallery-dl yt-dlp curl_cffi
+      - name: direct (expect video 403)
+        run: python ttprobe2.py direct "https://www.tiktok.com/@allfaisal9/posts" || true
+      - name: ytdl (proposed fix)
+        run: python ttprobe2.py ytdl "https://www.tiktok.com/@allfaisal9/posts" || true
