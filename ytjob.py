@@ -21,6 +21,41 @@ WEB_FORMAT = VIDEO_FORMAT
 FORMAT_SORT = ["res", "vcodec:h264", "ext:mp4", "acodec:m4a"]
 
 
+# ---------------------------------------------------------------- JS runtime
+
+def _qjs_path():
+    """Absolute path to the bundled QuickJS binary, or None off-Android.
+
+    YouTube now makes yt-dlp solve a JavaScript challenge (the nsig transform)
+    with an external JS runtime; without one the media URLs come back unsigned
+    and the download fails with HTTP 403. We ship QuickJS-ng as libqjs.so, which
+    Android extracts into the app's nativeLibraryDir -- the one directory an app
+    is allowed to exec a binary from. yt-dlp runs it as `qjs --script <file>`.
+    """
+    try:
+        from jnius import autoclass
+    except Exception:
+        return None                            # desktop / no pyjnius
+    ctx = None
+    for cls, attr in (("org.kivy.android.PythonService", "mService"),
+                      ("org.kivy.android.PythonActivity", "mActivity")):
+        try:
+            c = autoclass(cls)
+            ctx = getattr(c, attr, None)
+            if ctx:
+                break
+        except Exception:
+            continue
+    if not ctx:
+        return None
+    try:
+        nld = ctx.getApplicationInfo().nativeLibraryDir
+    except Exception:
+        return None
+    p = os.path.join(nld, "libqjs.so")
+    return p if os.path.exists(p) else None
+
+
 # ---------------------------------------------------------------- joining
 
 def _add_stream_like(out, stream):
@@ -217,6 +252,12 @@ def run(job):
         opts["ffmpeg_location"] = yt["ffmpeg_location"]
     if yt.get("cookiesfrombrowser"):               # desktop: reuse the browser's logins
         opts["cookiesfrombrowser"] = tuple(yt["cookiesfrombrowser"])
+    qjs = yt.get("js_runtime") or _qjs_path()      # YouTube JS challenge solver
+    if qjs:
+        # On Android deno isn't present; point yt-dlp at the bundled QuickJS.
+        # Off-Android (desktop) qjs is None, so yt-dlp uses its default (deno
+        # on PATH), leaving existing desktop behaviour unchanged.
+        opts["js_runtimes"] = [f"quickjs:{qjs}"]
 
     rc, result = 1, "error"
     try:

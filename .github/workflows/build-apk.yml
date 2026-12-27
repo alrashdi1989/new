@@ -71,6 +71,31 @@ jobs:
           sed -i "s/^APP_VERSION = .*/APP_VERSION = \"$V\"/" main.py
           grep -n '^APP_VERSION' main.py
 
+      - name: Build QuickJS-ng (arm64) for YouTube's JS challenge
+        run: |
+          set -eux
+          # QuickJS-ng ships pre-generated gen/*.c, so the cross-compile needs
+          # no host qjsc -- it's a clean one-shot build. Output target is
+          # qjs_exe (binary name "qjs"); we ship it as libqjs.so so Android
+          # extracts it into nativeLibraryDir, the one place an app may exec.
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            curl -L -o ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+            unzip -q ndk.zip
+            NDK="$PWD/android-ndk-r26d"
+          fi
+          echo "Using NDK: $NDK"
+          git clone --depth 1 --branch v0.19.0 https://github.com/quickjs-ng/quickjs.git qjs-src
+          cmake -S qjs-src -B qjs-arm64 \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          cmake --build qjs-arm64 --target qjs_exe -j"$(nproc)"
+          mkdir -p libs/arm64-v8a
+          cp qjs-arm64/qjs libs/arm64-v8a/libqjs.so
+          file libs/arm64-v8a/libqjs.so
+          test -s libs/arm64-v8a/libqjs.so
+
       - name: Build debug APK
         run: yes | buildozer -v android debug
 
