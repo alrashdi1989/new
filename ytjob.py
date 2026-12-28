@@ -257,7 +257,13 @@ def run(job):
         # On Android deno isn't present; point yt-dlp at the bundled QuickJS.
         # Off-Android (desktop) qjs is None, so yt-dlp uses its default (deno
         # on PATH), leaving existing desktop behaviour unchanged.
-        opts["js_runtimes"] = [f"quickjs:{qjs}"]
+        # yt-dlp changed js_runtimes from a list of "runtime:path" strings to a
+        # dict {runtime: {config}}; the old list format now errors with
+        # "Invalid js_runtimes format". Allow fetching the ejs challenge-solver
+        # from GitHub as a fallback if the bundled one ever can't solve a
+        # newer YouTube player.
+        opts["js_runtimes"] = {"quickjs": {"path": qjs}}
+        opts.setdefault("remote_components", ["ejs:github"])
 
     rc, result = 1, "error"
     try:

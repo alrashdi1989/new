@@ -5,10 +5,10 @@ package.domain = org.personal
 source.dir = .
 source.include_exts = py,png,jpg,kv,json
 source.exclude_dirs = recipes,bin,out,.github
-version = 7.41
+version = 7.42
 # Explicit version code, always higher than the previous build, so updates
 # install cleanly (auto-derived codes get ambiguous once the minor is 2 digits).
-android.numeric_version = 1024741
+android.numeric_version = 1024742
 # yt-dlp-ejs carries YouTube's JS challenge-solver scripts as a local package
 # (ScriptSource.PYPACKAGE), so no network fetch is needed at runtime. It pairs
 # with the bundled QuickJS binary (see android.add_libs_arm64_v8a below) to
