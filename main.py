@@ -2990,14 +2990,32 @@ class Root(FloatLayout):
             pass
         return data
 
-    def _apply_sync(self, data, merge_favorites=True):
+    def _fav_edited_at(self):
+        """When this device last changed its favorites locally (ms)."""
+        return self.store.get("favstamp").get("at", 0) if self.store.exists("favstamp") else 0
+
+    def _stamp_favs(self):
+        """Mark that favorites just changed locally, so a pull of an older cloud
+        copy doesn't undo the change (e.g. re-add something you removed)."""
+        self.store.put("favstamp", at=int(time.time() * 1000))
+
+    def _apply_sync(self, data, merge_favorites=True, cloud_updated=0):
         if "favorites" in data:
             cloud_favs = data["favorites"].get("items", []) or []
-            if merge_favorites and self.store.exists("favorites"):
-                local = self.store.get("favorites").get("items", []) or []
-                seen = {f.get("link") for f in cloud_favs}
-                cloud_favs = cloud_favs + [f for f in local if f.get("link") not in seen]
-            self.store.put("favorites", items=cloud_favs)
+            local_newer = (merge_favorites and self.store.exists("favorites")
+                           and self._fav_edited_at() > (cloud_updated or 0))
+            if local_newer:
+                # This device changed its favorites (e.g. a removal) more recently
+                # than the cloud copy was written. A blind union would re-add what
+                # was just removed, so keep the local list as-is and push it up
+                # instead -- removals stick even if the earlier push didn't land.
+                self._fav_push_needed = True
+            else:
+                if merge_favorites and self.store.exists("favorites"):
+                    local = self.store.get("favorites").get("items", []) or []
+                    seen = {f.get("link") for f in cloud_favs}
+                    cloud_favs = cloud_favs + [f for f in local if f.get("link") not in seen]
+                self.store.put("favorites", items=cloud_favs)
         for k in self.SYNC_KEYS:
             if k != "favorites" and k in data:
                 self.store.put(k, **data[k])
@@ -3022,6 +3040,9 @@ class Root(FloatLayout):
             pass
         self._restoring = False
         self.refresh_favorites()
+        if getattr(self, "_fav_push_needed", False):
+            self._fav_push_needed = False
+            self.sync_push()      # push our newer local favorites back to the cloud
 
     def _refresh_login_buttons(self):
         """Reflect the saved logins in the Settings buttons after a sync."""
@@ -3108,7 +3129,8 @@ class Root(FloatLayout):
                     self.store.put("cloud", **auth)
                     self.cloud_email = auth["email"]
                     if cloud and cloud.get("data"):
-                        self._apply_sync(cloud["data"], merge_favorites=True)
+                        self._apply_sync(cloud["data"], merge_favorites=True,
+                                         cloud_updated=cloud.get("updated", 0))
                     popup.dismiss()
                     self.cloud_status = f"Synced as {self.cloud_email}."
                     self.toast("Logged in — your favorites are now synced.")
@@ -3159,7 +3181,8 @@ class Root(FloatLayout):
 
                 def apply(*_):
                     if cloud and cloud.get("data"):
-                        self._apply_sync(cloud["data"], merge_favorites=True)
+                        self._apply_sync(cloud["data"], merge_favorites=True,
+                                         cloud_updated=cloud.get("updated", 0))
                     self.sync_push()
                     self._sync_done(f"Synced as {self.cloud_email}.")
                 Clock.schedule_once(apply)
@@ -3181,7 +3204,8 @@ class Root(FloatLayout):
                 except Exception:
                     return
                 if cloud and cloud.get("data"):
-                    Clock.schedule_once(lambda *_: self._apply_sync(cloud["data"]))
+                    Clock.schedule_once(lambda *_: self._apply_sync(
+                        cloud["data"], cloud_updated=cloud.get("updated", 0)))
             self._cloud_token(with_token)
         threading.Thread(target=work, daemon=True).start()
 
@@ -3229,6 +3253,8 @@ class Root(FloatLayout):
             have.add(link)
             added += 1
         self.store.put("favorites", items=favs)
+        if added:
+            self._stamp_favs()
         self.refresh_favorites()
         self.write_auto_spec()
         self.sync_push()
@@ -3247,6 +3273,7 @@ class Root(FloatLayout):
     def remove_favorite(self, link):
         favs = [f for f in self._favorites() if f["link"] != link]
         self.store.put("favorites", items=favs)
+        self._stamp_favs()
         self.refresh_favorites()
         self.write_auto_spec()
         self.sync_push()
