@@ -178,7 +178,7 @@ def parse_links(text):
 
 
 def build_args(site, url, out_dir, auth_token, images, videos, retweets, site_cookies=None,
-               site_ua=None, content=None, rename=False, archive=None):
+               site_ua=None, content=None, rename=False, archive=None, gentle=False):
     content = set(content) if content is not None else {"stories", "highlights", "posts", "spotlight"}
     exts = (IMAGE_EXT if images else ()) + (VIDEO_EXT if videos else ())
     if site == "facebook" and videos:
@@ -250,6 +250,12 @@ def build_args(site, url, out_dir, auth_token, images, videos, retweets, site_co
             args += ["-o", "include=" + (",".join(inc) or "none")]
         if site_cookies:  # the Instagram login is only ever sent to Instagram
             args += ["-o", "cookies=" + json.dumps(site_cookies)]
+        if gentle:
+            # Gentle mode: space requests out much more than the default 6-12s and
+            # pause before each profile, so the access pattern looks less like a
+            # bot and Instagram is less likely to flag the logged-in account.
+            # Slower, but safer for the account.
+            args += ["-o", "sleep-request=12.0-24.0", "-o", "sleep-extractor=8.0-16.0"]
     elif site == "threads":
         if site_cookies:  # the Threads login is only ever sent to Threads
             args += ["-o", "cookies=" + json.dumps(site_cookies)]

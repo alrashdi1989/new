@@ -1633,6 +1633,32 @@ KV = """
                                 text_size: self.width, None
                                 height: self.texture_size[1]
                                 halign: "left"
+                            BoxLayout:
+                                size_hint_y: None
+                                height: dp(44)
+                                spacing: dp(8)
+                                Label:
+                                    text: "Gentle Instagram mode"
+                                    font_size: "14sp"
+                                    halign: "left"
+                                    valign: "middle"
+                                    text_size: self.size
+                                Chip:
+                                    id: gentle_ig_chip
+                                    text: "On" if self.state == "down" else "Off"
+                                    allow_no_selection: True
+                                    size_hint_x: None
+                                    width: dp(72)
+                                    font_size: "13sp"
+                                    on_state: root.set_gentle_ig()
+                            Label:
+                                text: "Off by default. When on, Instagram downloads go much slower (longer pauses between requests and profiles) so Instagram is less likely to flag the account you're logged in with. Use a spare account for downloading when you can."
+                                font_size: "11sp"
+                                color: 1, 1, 1, .45
+                                size_hint_y: None
+                                text_size: self.width, None
+                                height: self.texture_size[1]
+                                halign: "left"
                             Caption:
                                 text: "X ACCOUNT"
                             BoxLayout:
@@ -2467,6 +2493,7 @@ class Root(FloatLayout):
     cloud_email = StringProperty("")
     cloud_busy = BooleanProperty(False)
     sync_logins = BooleanProperty(False)
+    gentle_ig = BooleanProperty(False)
     cloud_status = StringProperty("Log in on any device to get the same favorites. Your "
                                   "logins to the apps stay on each device.")
 
@@ -2877,6 +2904,11 @@ class Root(FloatLayout):
         self.sync_logins = bool(login_sync)
         if "sync_logins_chip" in self.ids:
             self.ids.sync_logins_chip.state = "down" if login_sync else "normal"
+        gentle = self.store.get("gentle_ig").get("on", False) \
+            if self.store.exists("gentle_ig") else False
+        self.gentle_ig = bool(gentle)
+        if "gentle_ig_chip" in self.ids:
+            self.ids.gentle_ig_chip.state = "down" if gentle else "normal"
         self._restoring = False
         if self.store.exists("parallel"):
             n = self.store.get("parallel").get("n", 3)
@@ -3057,6 +3089,13 @@ class Root(FloatLayout):
                 self.ids[btn_id].text = "Sign out" if signed else "Log in"
         except Exception:
             pass
+
+    def set_gentle_ig(self):
+        if getattr(self, "_restoring", False):
+            return
+        on = self.ids.gentle_ig_chip.active
+        self.gentle_ig = on
+        self.store.put("gentle_ig", on=on)
 
     def set_sync_logins(self):
         if getattr(self, "_restoring", False):
@@ -4108,7 +4147,8 @@ class Root(FloatLayout):
                                    (self.store.get(site).get("ua") or login_ua())
                                    if site in ROW_IDS and self.store.exists(site) else None,
                                    content, rename=self.rename_files(),
-                                   archive=self.archive_path()),
+                                   archive=self.archive_path(),
+                                   gentle=(site == "instagram" and self.gentle_ig)),
                 "out": out, "out_label": pretty_path(out), "site": site, "user": user,
                 "status_dir": self.status_dir, "rename": self.rename_files(),
                 "join_stories": "join" in content and "stories" in content,
